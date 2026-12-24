@@ -1,0 +1,163 @@
+@import 'tailwindcss';
+
+/* Números y títulos: Bricolage Grotesque (solo latín; en el artefacto va embebida) */
+@font-face {
+  font-family: 'Bricolage';
+  src: url('@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2') format('woff2-variations');
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Estilo Apple: colores del sistema iOS y grises agrupados.
+ * Se sobrescriben las paletas de Tailwind para que toda la app herede el look
+ * sin tocar cada componente: slate = grises iOS, emerald = systemGreen,
+ * amber = systemOrange, red = systemRed, sky = systemBlue, violet = systemIndigo.
+ */
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-display: 'Bricolage', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --animate-up: up 0.32s cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-fade: fade 0.2s ease-out;
+  --animate-pop: pop 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  --color-accent: var(--accent);
+  --color-ios-bg: var(--ios-bg);
+  --color-ios-card: var(--ios-card);
+  --color-ios-fill: var(--ios-fill);
+  --color-ios-sep: var(--ios-sep);
+
+  --color-slate-50: #f2f2f7;
+  --color-slate-100: #ececf1;
+  --color-slate-200: #e3e3e8;
+  --color-slate-300: #c7c7cc;
+  --color-slate-400: #aeaeb2;
+  --color-slate-500: var(--muted);
+  --color-slate-600: #636366;
+  --color-slate-700: #48484a;
+  --color-slate-800: #2c2c2e;
+  --color-slate-900: #1c1c1e;
+  --color-slate-950: #000000;
+
+  --color-emerald-300: #7ee2a0;
+  --color-emerald-400: #30d158;
+  --color-emerald-500: #34c759;
+  --color-emerald-600: #248a3d;
+  --color-emerald-700: #1d6f31;
+  --color-emerald-800: #155724;
+
+  --color-amber-300: #ffc46b;
+  --color-amber-400: #ff9f0a;
+  --color-amber-500: #ff9500;
+  --color-amber-600: #c93400;
+  --color-amber-700: #a32b00;
+  --color-amber-800: #7a2000;
+
+  --color-red-300: #ff8a84;
+  --color-red-400: #ff453a;
+  --color-red-500: #ff3b30;
+  --color-red-600: #d70015;
+  --color-red-700: #b00012;
+
+  --color-sky-300: #70b7ff;
+  --color-sky-400: #0a84ff;
+  --color-sky-500: #007aff;
+  --color-sky-600: #0062cc;
+  --color-sky-700: #004fa3;
+  --color-sky-800: #003d7f;
+
+  --color-violet-300: #a5a3ff;
+  --color-violet-500: #5856d6;
+  --color-violet-600: #3634a3;
+}
+
+:root {
+  --accent: #0068e0;
+  --muted: #66666b;
+  --ios-bg: #f2f2f7;
+  --ios-card: #ffffff;
+  --ios-fill: rgba(118, 118, 128, 0.12);
+  --ios-sep: rgba(60, 60, 67, 0.18);
+  --field: #0a5fe0;
+  --field-warn: #b3470a;
+  --field-over: #c8102e;
+  /* Grupos de gasto: validados para daltonismo y contraste en claro y oscuro */
+  --g-fijo: #12a594;
+  --g-variable: #0a6fe0;
+  --g-puntual: #e8590c;
+  color-scheme: light;
+}
+.dark {
+  --accent: #3d9bff;
+  --muted: #98989f;
+  --ios-bg: #000000;
+  --ios-card: #1c1c1e;
+  --ios-fill: rgba(118, 118, 128, 0.24);
+  --ios-sep: rgba(84, 84, 88, 0.6);
+  --field: #0b3b8c;
+  --field-warn: #7a3108;
+  --field-over: #7d1022;
+  color-scheme: dark;
+}
+
+@keyframes up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@keyframes fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes pop {
+  0% { transform: scale(0.85); }
+  100% { transform: scale(1); }
+}
+
+html, body, #root { min-height: 100%; }
+body {
+  /* Explícito: el visor de artefactos pone su propia fuente en body */
+  font: 16px/1.5 var(--font-sans);
+  background: var(--ios-bg);
+  @apply text-slate-950 antialiased dark:text-white;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  letter-spacing: -0.01em;
+}
+button { cursor: pointer; }
+.tabular-nums { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+@keyframes page-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@theme {
+  --animate-page: page-in 0.35s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.press { transition: transform .15s ease; }
+.press:active { transform: scale(0.96); }
+
+@keyframes card-in {
+  from { opacity: 0; transform: translateX(28px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+.card-in { animation: card-in 0.32s cubic-bezier(0.32, 0.72, 0, 1); }
+@keyframes rise { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+.rise { transform-origin: bottom; animation: rise 0.5s cubic-bezier(0.32, 0.72, 0, 1) backwards; }
+
+/* Deslizadores. Con .on-field van sobre la portada de color */
+.on-field { --accent: #fff; --ios-fill: rgba(255, 255, 255, 0.28); }
+input[type='range'] { appearance: none; width: 100%; height: 32px; background: transparent; cursor: pointer; }
+input[type='range']::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--accent) var(--p, 0%), var(--ios-fill) var(--p, 0%)); }
+input[type='range']::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--accent) var(--p, 0%), var(--ios-fill) var(--p, 0%)); }
+input[type='range']::-webkit-slider-thumb { appearance: none; width: 28px; height: 28px; margin-top: -11px; border-radius: 50%; background: #fff; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.28); }
+input[type='range']::-moz-range-thumb { width: 28px; height: 28px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.28); }
+input[type='range']:focus-visible { outline: none; }
+input[type='range']:focus-visible::-webkit-slider-thumb { outline: 3px solid var(--accent); outline-offset: 2px; }
+input[type='range']:focus-visible::-moz-range-thumb { outline: 3px solid var(--accent); outline-offset: 2px; }
+.no-bar { scrollbar-width: none; }
+.no-bar::-webkit-scrollbar { display: none; }
