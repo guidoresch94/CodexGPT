@@ -5,7 +5,7 @@ import { parseAmount, round2, uid } from '../../lib/format'
 import type { Category, CategoryType } from '../../types'
 import { ColorPicker, EmojiPicker } from '../../components/Pickers'
 import { useToast } from '../../components/Toast'
-import { Button, Field, Input, Segmented, Toggle } from '../../components/ui'
+import { Button, Field, Input, Segmented } from '../../components/ui'
 
 interface Props {
   data: AppData
@@ -22,7 +22,6 @@ export function CategoryEditor({ data, initial, onSaved }: Props) {
   const [type, setType] = useState<CategoryType>(initial?.type ?? 'variable')
   const [budget, setBudget] = useState(initial?.monthlyBudget ? String(initial.monthlyBudget).replace('.', ',') : '')
   const [parentId, setParentId] = useState(initial?.parentId ?? '')
-  const [housing, setHousing] = useState(initial?.housing ?? false)
 
   const parents = data.categories.filter((c) => !c.parentId && !c.archived && c.id !== initial?.id && c.type === type)
   const hasChildren = editing && data.categories.some((c) => c.parentId === initial?.id)
@@ -40,7 +39,6 @@ export function CategoryEditor({ data, initial, onSaved }: Props) {
       type,
       monthlyBudget: round2(parseAmount(budget)),
       parentId: parentId || undefined,
-      housing,
       archived: prev?.archived ?? false,
       order: prev?.order ?? data.categories.length,
     }
@@ -80,11 +78,16 @@ export function CategoryEditor({ data, initial, onSaved }: Props) {
           setParentId('')
         }}
         options={[
-          { value: 'variable', label: 'Variable' },
+          { value: 'variable', label: 'Día a día' },
           { value: 'fijo', label: 'Fijo' },
+          { value: 'puntual', label: 'Puntual' },
           { value: 'ingreso', label: 'Ingreso' },
         ]}
       />
+
+      <p className="!mt-2 px-1 text-[13px] text-slate-500">
+        {type === 'variable' ? 'Cuenta para lo que podés gastar hoy.' : type === 'fijo' ? 'Se paga todos los meses: alquiler, luz, cuotas.' : type === 'puntual' ? 'No pasa todos los meses: muebles, viajes. No toca tu límite del día a día.' : 'Plata que entra.'}
+      </p>
 
       {type !== 'ingreso' && (
         <Field label="Tope mensual (€)" hint="Dejalo vacío si no querés tope.">
@@ -111,12 +114,6 @@ export function CategoryEditor({ data, initial, onSaved }: Props) {
       <Field label="Color">
         <ColorPicker value={color} onChange={setColor} />
       </Field>
-
-      {(type === 'variable' || type === 'fijo') && (
-        <div className="divide-y divide-slate-100 dark:divide-white/5">
-          <Toggle checked={housing} onChange={setHousing} label="Es gasto de vivienda" hint="Para el % del sueldo en vivienda." />
-        </div>
-      )}
 
       <Button className="w-full" disabled={!name.trim()} onClick={save}>
         {editing ? 'Guardar' : 'Crear categoría'}

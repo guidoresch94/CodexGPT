@@ -6,8 +6,8 @@ import { capability } from '../lib/platform'
 import { writeXlsx } from '../lib/xlsx'
 
 export async function exportBackup(): Promise<Backup> {
-  const [settings, categories, transactions, funds] = await Promise.all([db.settings.toArray(), db.categories.toArray(), db.transactions.toArray(), db.funds.toArray()])
-  return { app: 'mi-vida', version: 3, exportedAt: new Date().toISOString(), settings, categories, transactions, funds }
+  const [settings, categories, transactions] = await Promise.all([db.settings.toArray(), db.categories.toArray(), db.transactions.toArray()])
+  return { app: 'mi-vida', version: 4, exportedAt: new Date().toISOString(), settings, categories, transactions }
 }
 
 export async function importBackup(data: Backup) {
@@ -17,7 +17,6 @@ export async function importBackup(data: Backup) {
     await db.settings.bulkPut(data.settings)
     await db.categories.bulkPut(data.categories)
     await db.transactions.bulkPut(data.transactions)
-    await db.funds.bulkPut(data.funds ?? [])
   })
   await ensureData()
 }
@@ -48,18 +47,17 @@ export async function download(filename: string, content: string | Uint8Array, t
 }
 
 /** Excel (.xlsx) de movimientos ya clasificados */
-export function transactionsXlsx(txs: Transaction[], cats: Map<string, Category>, fundName: (id?: string) => string) {
-  const rows: (string | number)[][] = [['Fecha', 'Concepto del banco', 'Nota', 'Categoría', 'Tipo', 'Importe', 'Ahorro', 'Método de pago']]
+export function transactionsXlsx(txs: Transaction[], cats: Map<string, Category>) {
+  const rows: (string | number)[][] = [['Fecha', 'Concepto del banco', 'Nota', 'Categoría', 'Tipo', 'Importe', 'Método de pago']]
   for (const t of [...txs].sort((a, b) => a.date.localeCompare(b.date))) {
-    const signed = t.kind === 'ingreso' ? t.amount : t.kind === 'transferencia' ? -t.amount : -net(t)
+    const signed = t.kind === 'ingreso' ? t.amount : t.kind === 'inversion' ? -t.amount : t.kind === 'neutro' ? 0 : -net(t)
     rows.push([
       t.date.split('-').reverse().join('/'),
       t.merchant ?? '',
       t.note ?? '',
-      cats.get(t.categoryId ?? '')?.name ?? (t.kind === 'transferencia' ? 'Ahorro' : 'Sin clasificar'),
+      cats.get(t.categoryId ?? '')?.name ?? (t.kind === 'inversion' ? 'Inversión' : t.kind === 'neutro' ? 'Devolución de un gasto' : 'Sin clasificar'),
       t.refund ? 'devolución' : t.kind,
       Math.round(signed * 100) / 100,
-      fundName(t.fundId),
       t.paymentMethod ?? '',
     ])
   }

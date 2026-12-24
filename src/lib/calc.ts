@@ -1,5 +1,5 @@
-import type { Category, DateStr, Fund, ID, Settings, Transaction } from '../types'
-import { addDaysISO, daysBetween, monthKey, monthRange, shiftMonth, today, weekdayIndex } from './dates'
+import type { Category, DateStr, ID, Settings, Transaction } from '../types'
+import { addDaysISO, daysBetween, monthKey, monthRange, shiftMonth, today } from './dates'
 import { merchantKeyOf, merchantLabel } from './importer'
 
 // ── Básicos ─────────────────────────────────────────────────────────────
@@ -7,8 +7,7 @@ import { merchantKeyOf, merchantLabel } from './importer'
 /** Lo que de verdad me cuesta un gasto (una devolución resta; si es compartido, solo mi parte) */
 export const net = (t: Transaction) => (t.refund ? -t.amount : t.shared ? t.shared.myShare : t.amount)
 
-/** Gasto del mes a mes: no incluye lo pagado desde un ahorro */
-export const isSpend = (t: Transaction) => t.kind === 'gasto' && !t.fundId
+export const isSpend = (t: Transaction) => t.kind === 'gasto'
 
 export const byId = <T extends { id: ID }>(list: T[]) => new Map(list.map((x) => [x.id, x]))
 
@@ -74,67 +73,71 @@ interface Ctx {
   until: DateStr
 }
 
-/** Un gasto grande suelto no se extrapola al resto del mes */
-const ONE_OFF = 100
+export type Group = 'fijo' | 'variable' | 'puntual'
+export const groupOf = (c?: Category): Group => (c?.type === 'fijo' || c?.type === 'puntual' ? c.type : 'variable')
 
 export function monthView(d: Ctx, key: string) {
   const { days, start, end } = monthRange(key)
   const txs = inMonth(d.transactions, key)
   const spend = txs.filter(isSpend)
-  const spent = sum(spend, net)
-  const income = sum(txs.filter((t) => t.kind === 'ingreso'), (t) => t.amount)
-  const saved = sum(txs.filter((t) => t.kind === 'transferencia'), (t) => t.amount)
-  const fromFunds = sum(txs.filter((t) => t.kind === 'gasto' && t.fundId), net)
   const byRoot = spentByRoot(txs, d.catMap)
-
-  // Días del mes cubiertos por los datos
+  const group = (t: Transaction) => groupOf(d.catMap.get(rootId(t.categoryId, d.catMap) ?? ''))
+  const totals: Record<Group, number> = { fijo: 0, variable: 0, puntual: 0 }
+  const perDay = new Array<number>(days).fill(0)
+  for (const t of spend) {
+    totals[group(t)] += net(t)
+    if (group(t) === 'variable') perDay[Number(t.date.slice(8, 10)) - 1] += net(t)
+  }
   const last = d.until < end ? d.until : end
   const covered = last < start ? 0 : daysBetween(start, last) + 1
-  const complete = covered >= days
-  const roots = spendCats(d.categories)
-  const budget = sum(roots, (c) => c.monthlyBudget)
-  const typeOf = (id: string) => d.catMap.get(id)?.type
-
-  let fixedSpent = 0
-  let variableSpent = 0
-  for (const [id, v] of byRoot) {
-    if (typeOf(id) === 'fijo') fixedSpent += v
-    else variableSpent += v
+  return {
+    key,
+    days,
+    covered,
+    complete: covered >= days,
+    byRoot,
+    totals,
+    /** Solo el día a día */
+    perDay,
+    spent: sum(spend, net),
+    income: sum(txs.filter((t) => t.kind === 'ingreso'), (t) => t.amount),
+    invested: sum(txs.filter((t) => t.kind === 'inversion'), (t) => t.amount),
   }
-  const everyday = sum(spend.filter((t) => typeOf(rootId(t.categoryId, d.catMap) ?? '') !== 'fijo' && Math.abs(net(t)) < ONE_OFF), net)
-  // Un fijo que todavía no se cobró este mes se espera por lo que costó el mes pasado
-  const before = spentByRoot(inMonth(d.transactions, shiftMonth(key, -1)), d.catMap)
-  const fixedPending = sum(roots.filter((c) => c.type === 'fijo' && !((byRoot.get(c.id) ?? 0) > 0)), (c) => Math.max(0, before.get(c.id) ?? 0))
-  const projected = complete || covered === 0 ? spent : spent + fixedPending + (everyday / covered) * (days - covered)
-
-  // Acumulado día a día
-  const perDay = new Array(days + 1).fill(0)
-  for (const t of spend) perDay[Number(t.date.slice(8, 10))] += net(t)
-  const cumulative: number[] = []
-  let acc = 0
-  for (let i = 1; i <= covered; i++) cumulative.push((acc += perDay[i]))
-
-  const housing = sum(roots.filter((c) => c.housing), (c) => byRoot.get(c.id) ?? 0)
-  return { key, days, covered, complete, spent, income, saved, fromFunds, budget, byRoot, fixedSpent, variableSpent, projected, perDay: perDay.slice(1) as number[], cumulative, housing, count: spend.length }
 }
 export type MonthView = ReturnType<typeof monthView>
 
-/** Gasto del mes anterior hasta el mismo día, para comparar en igualdad */
-export function sameDaysBefore(d: Ctx, m: MonthView) {
-  const prevKey = shiftMonth(m.key, -1)
-  const prevRange = monthRange(prevKey)
-  if (d.since > addDaysISO(prevRange.start, 2)) return undefined
-  const txs = inMonth(d.transactions, prevKey).filter((t) => m.complete || Number(t.date.slice(8, 10)) <= m.covered)
-  return { key: prevKey, spent: sum(txs.filter(isSpend), net), byRoot: spentByRoot(txs, d.catMap) }
+/**
+ * «Hoy podés gastar»: lo que queda del límite repartido entre los días que faltan, contando hoy.
+ * Lo que ya gastaste hoy sale de la parte de hoy, no de la de los demás días.
+ */
+export function todayView(d: Ctx, now: DateStr = today()) {
+  const m = monthView(d, monthKey(now))
+  const limit = d.settings.dayLimit
+  const day = Number(now.slice(8, 10))
+  const daysLeft = m.days - day + 1
+  const spentToday = m.perDay[day - 1]
+  const left = limit - m.totals.variable
+  const share = (left + spentToday) / daysLeft
+  return {
+    limit,
+    day,
+    daysLeft,
+    left,
+    spentToday,
+    today: share - spentToday,
+    /** Desde mañana, si hoy no gastás más */
+    tomorrow: daysLeft > 1 ? left / (daysLeft - 1) : 0,
+    /** Cuánto del límite tocaría haber gastado a esta altura */
+    pace: (limit * day) / m.days,
+  }
 }
 
 /** Gasto medio al mes por categoría, repartiendo todo lo registrado entre los días cubiertos */
 export function monthlyAverage(d: Ctx) {
-  const covered = daysBetween(d.since, d.until) + 1
-  const months = Math.max(1, covered / 30.44)
+  const months = Math.max(1, (daysBetween(d.since, d.until) + 1) / 30.44)
   const out = new Map<string, number>()
   for (const [id, v] of spentByRoot(d.transactions, d.catMap)) out.set(id, v / months)
-  return { months, covered, byRoot: out }
+  return out
 }
 
 // ── Análisis ────────────────────────────────────────────────────────────
@@ -162,21 +165,6 @@ export function merchants(txs: Transaction[]): MerchantRow[] {
   return [...out.values()]
     .map(({ labels, ...r }) => ({ ...r, label: [...labels].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'Sin nombre' }))
     .sort((a, b) => b.total - a.total)
-}
-
-/** Gastos chicos: los que no se notan de a uno */
-export function smallSpends(txs: Transaction[], max: number) {
-  const list = txs.filter((t) => isSpend(t) && !t.refund && net(t) <= max)
-  return { list, total: sum(list, net), count: list.length }
-}
-
-/** Media por día de la semana (lunes = 0), sin los gastos grandes sueltos */
-export function weekdayAverage(txs: Transaction[], from: DateStr, to: DateStr) {
-  const total = new Array(7).fill(0)
-  const n = new Array(7).fill(0)
-  for (let d = from; d <= to; d = addDaysISO(d, 1)) n[weekdayIndex(d)]++
-  for (const t of txs) if (isSpend(t) && t.date >= from && t.date <= to && net(t) < ONE_OFF) total[weekdayIndex(t.date)] += net(t)
-  return total.map((v, i) => (n[i] ? v / n[i] : 0))
 }
 
 export interface Subscription {
@@ -210,31 +198,48 @@ export function subscriptions(txs: Transaction[]): Subscription[] {
   return out.sort((a, b) => b.monthly - a.monthly)
 }
 
-// ── Ahorros ─────────────────────────────────────────────────────────────
+// ── Plata ───────────────────────────────────────────────────────────────
 
-export function fundBalance(fund: Fund, txs: Transaction[]) {
-  let b = fund.initialBalance
-  for (const t of txs) {
-    if (t.fundId !== fund.id) continue
-    if (t.kind === 'transferencia') b += t.amount
-    else if (t.kind === 'gasto') b -= net(t)
+/** Banco, invertido y total. El banco sale del último saldo del extracto. */
+export function wealth(d: Ctx) {
+  const balances = d.settings.balances ?? []
+  const last = balances[balances.length - 1]
+  const moves = d.transactions.filter((t) => t.kind === 'inversion').sort((a, b) => (a.date < b.date ? -1 : 1))
+  const put = sum(moves, (t) => t.amount)
+  const v = d.settings.investValue
+  // Lo aportado después de cargar el valor se suma aparte
+  const value = v ? v.amount + sum(moves.filter((t) => t.date > v.date), (t) => t.amount) : put
+  return { bank: last?.b ?? 0, bankDate: last?.d, put, value, total: (last?.b ?? 0) + value, moves }
+}
+
+/** Banco + aportado, día por día */
+export function wealthSeries(d: Ctx) {
+  const balances = d.settings.balances ?? []
+  if (balances.length < 2) return []
+  const moves = d.transactions.filter((t) => t.kind === 'inversion')
+  const out: { d: DateStr; bank: number; invested: number }[] = []
+  let i = 0
+  for (let day = balances[0].d; day <= balances[balances.length - 1].d; day = addDaysISO(day, 1)) {
+    while (i + 1 < balances.length && balances[i + 1].d <= day) i++
+    out.push({ d: day, bank: balances[i].b, invested: 0 })
   }
-  return b
+  // Entra a lo invertido el mismo día en que sale del banco
+  for (const t of moves) {
+    const at = out.findIndex((x) => x.d >= (t.posted ?? t.date))
+    if (at >= 0) for (let k = at; k < out.length; k++) out[k].invested += t.amount
+  }
+  return out
 }
 
-/** Aporte mensual necesario para llegar a la meta en la fecha */
-export function monthlyNeeded(fund: Fund, balance: number) {
-  if (!fund.target || !fund.deadline) return undefined
-  const left = fund.target - balance
-  if (left <= 0) return 0
-  return left / Math.max(1, Math.ceil(daysBetween(today(), fund.deadline) / 30.44))
-}
-
-/** Lo que tus topes dejan libre cada mes frente a lo que piden tus metas de ahorro */
-export function savingsPlan(cats: Category[], funds: Fund[], txs: Transaction[], income: number) {
-  const free = income - sum(spendCats(cats), (c) => c.monthlyBudget)
-  const needed = sum(funds.filter((f) => !f.archived), (f) => monthlyNeeded(f, fundBalance(f, txs)) ?? 0)
-  return { free, needed }
+/** Lo fijo de un mes normal: por categoría, lo más alto de los dos últimos meses */
+export function fixedMonthly(d: Ctx) {
+  const last = monthKey(d.until)
+  const a = spentByRoot(inMonth(d.transactions, last), d.catMap)
+  const b = spentByRoot(inMonth(d.transactions, shiftMonth(last, -1)), d.catMap)
+  return d.categories
+    .filter((c) => c.type === 'fijo' && !c.parentId && !c.archived)
+    .map((c) => ({ c, amount: Math.max(a.get(c.id) ?? 0, b.get(c.id) ?? 0) }))
+    .filter((x) => x.amount > 0)
 }
 
 /** Categorías ordenadas por uso reciente (para el alta rápida) */

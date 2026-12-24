@@ -12,6 +12,8 @@ export default defineConfig(({ mode }) => {
   return {
   base,
   build: {
+    // El artefacto es un solo archivo: la fuente va dentro del CSS
+    ...(artifact ? { assetsInlineLimit: 200_000 } : {}),
     outDir: artifact ? 'dist-artifact' : 'dist',
     chunkSizeWarningLimit: artifact ? 2000 : 500,
     rollupOptions: {
@@ -20,7 +22,6 @@ export default defineConfig(({ mode }) => {
           ? { inlineDynamicImports: true }
           : {
               manualChunks: {
-                charts: ['recharts'],
                 vendor: ['react', 'react-dom', 'dexie', 'dexie-react-hooks', 'date-fns'],
               },
             }),
@@ -37,8 +38,8 @@ export default defineConfig(({ mode }) => {
       manifest: {
         name: 'Mi Vida',
         short_name: 'Mi Vida',
-        description: 'Gastos, presupuesto, huchas y crecimiento personal',
-        lang: 'es-ES',
+        description: 'Cuánto podés gastar hoy y en qué se va la plata',
+        lang: 'es-AR',
         theme_color: '#0b0f17',
         background_color: '#0b0f17',
         display: 'standalone',

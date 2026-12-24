@@ -10,7 +10,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { planImport } from '../src/db/importTx'
+import { mergeBalances, planImport } from '../src/db/importTx'
 import { classifyRows, isAlreadyImported, parseBankRows } from '../src/lib/importer'
 import { readSpreadsheet } from '../src/lib/xlsx'
 import type { Category, Settings, Transaction } from '../src/types'
@@ -53,7 +53,7 @@ for (const [m, list] of months) {
   save(id, body)
   changed.push(id)
 }
-save('config', { ...docs.config, settings: [{ ...config.settings[0], merchantRules: plan.rules, lastImport: new Date().toISOString().slice(0, 10) }] })
+save('config', { ...docs.config, settings: [{ ...config.settings[0], merchantRules: plan.rules, lastImport: new Date().toISOString().slice(0, 10), balances: mergeBalances(config.settings[0].balances, plan.balances) }] })
 
 const dates = bank.map((b) => b.date).sort()
 console.log(`Extracto: ${bank.length} movimientos, del ${dates[0]} al ${dates[dates.length - 1]}`)

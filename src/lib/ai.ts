@@ -11,13 +11,11 @@ import { capability } from './platform'
 interface SampleOpts {
   signal?: AbortSignal
   modelTier?: 'quick' | 'default' | 'complex'
-  images?: Blob | Blob[]
   cache?: boolean
 }
 export interface SampleFn {
   (input: string, opts?: SampleOpts): Promise<{ text: string }>
   json<T>(input: string, opts?: SampleOpts): Promise<T>
-  limits(): Promise<{ images?: { maxCount: number; mediaTypes: string[] } }>
 }
 
 export const getAI = () => capability<SampleFn>('sample')
@@ -38,8 +36,6 @@ export function aiErrorText(e: unknown) {
       return 'No entendí bien la respuesta. Probá de nuevo o escribilo de otra forma.'
     case 'prompt_too_large':
       return 'Es demasiado texto de una vez. Pegá menos filas.'
-    case 'image_rejected':
-      return 'No pude leer esa imagen. Probá con otra foto.'
     case 'refused':
       return 'La IA no quiso procesar eso. Probá con otro texto.'
     default:
@@ -63,8 +59,8 @@ export interface Draft {
   confidence: number
 }
 
-/** Texto libre, filas pegadas de un Excel o la foto de un ticket → movimientos */
-export async function aiParseMovements(ai: SampleFn, text: string, images: Blob[], data: AppData, signal?: AbortSignal): Promise<Draft[]> {
+/** Texto libre o filas pegadas de un Excel → movimientos */
+export async function aiParseMovements(ai: SampleFn, text: string, data: AppData, signal?: AbortSignal): Promise<Draft[]> {
   const prompt = `Sos el asistente de una app personal de gastos (España, euros). Hoy es ${fmtDayLong(today())} (${today()}).
 Convertí lo que manda el usuario en movimientos de dinero.
 
@@ -79,15 +75,14 @@ Reglas:
 - "categoryId": el id exacto de la lista que mejor encaje, o null si no hay forma de saberlo.
 - "note": descripción corta y clara en español (ej. "Pádel con Tomás", "Súper Lidl"). Si hay un comercio, nombralo.
 - "confidence": 0 a 1, qué tan seguro estás de la categoría.
-${images.length ? '- La imagen es un ticket, factura o captura del banco: extraé de ahí los movimientos (un ticket es un solo gasto con su total).\n' : ''}
 Respondé solo con un array JSON, por ejemplo:
 [{"date":"${today()}","amount":12,"kind":"gasto","categoryId":"id","note":"Pádel con Tomás","refund":false,"confidence":0.9}]
 
 Lo que mandó el usuario:
 """
-${text.slice(0, 30000) || '(solo la imagen)'}
+${text.slice(0, 30000)}
 """`
-  const raw = await ai.json<unknown>(prompt, { signal, images: images.length ? images : undefined, cache: false })
+  const raw = await ai.json<unknown>(prompt, { signal, cache: false })
   const ids = new Set(data.categories.map((c) => c.id))
   const list = Array.isArray(raw) ? raw : []
   return list
@@ -107,44 +102,4 @@ ${text.slice(0, 30000) || '(solo la imagen)'}
       } as Draft
     })
     .filter((d) => d.amount > 0 && Number.isFinite(d.amount))
-}
-
-export interface GroupHint {
-  categoryId?: ID
-  note?: string
-  reason: string
-}
-
-/** Comercios raros del extracto → categoría sugerida y una nota que explique qué es */
-export async function aiClassifyGroups(
-  ai: SampleFn,
-  groups: { key: string; label: string; examples: string[]; count: number; total: number; income: boolean }[],
-  data: AppData,
-  signal?: AbortSignal,
-): Promise<Record<string, GroupHint>> {
-  const prompt = `Sos el asistente de una app de gastos de una persona que vive en Barcelona. Clasificá estos comercios de su extracto bancario.
-
-Categorías disponibles (id: nombre):
-${catalog(data)}
-
-Comercios (clave, texto del banco, ejemplos de detalle, veces, total en €):
-${groups.map((g) => `- ${JSON.stringify(g.key)} | ${g.label} | ${g.examples.slice(0, 2).join(' / ')} | ${g.count} veces | ${g.total.toFixed(2)} €${g.income ? ' | es un ingreso' : ''}`).join('\n')}
-
-Pistas: importes chicos (1–4 €) repetidos suelen ser café o panadería; "Ret. efectivo" es sacar efectivo (si no hay categoría clara, null); un Bizum enviado a un amigo suele ser salir a comer o un deporte según el concepto.
-Para cada comercio devolvé la categoría (id exacto o null si no se puede saber), una nota corta de qué es (ej. "Cafetería", "Kiosco") y el motivo en pocas palabras.
-Respondé solo con un array JSON: [{"key":"clave","categoryId":"id o null","note":"Cafetería","reason":"importes de café, nombre de bar"}]`
-  const raw = await ai.json<unknown>(prompt, { signal, modelTier: 'quick' })
-  const ids = new Set(data.categories.map((c) => c.id))
-  const out: Record<string, GroupHint> = {}
-  for (const r of Array.isArray(raw) ? raw : []) {
-    const o = (r ?? {}) as Record<string, unknown>
-    const key = String(o.key ?? '')
-    if (!key) continue
-    out[key] = {
-      categoryId: typeof o.categoryId === 'string' && ids.has(o.categoryId) ? o.categoryId : undefined,
-      note: o.note ? String(o.note).slice(0, 40) : undefined,
-      reason: String(o.reason ?? '').slice(0, 120),
-    }
-  }
-  return out
 }

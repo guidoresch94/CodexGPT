@@ -1,11 +1,10 @@
 import Dexie, { type EntityTable } from 'dexie'
-import type { Category, Fund, Report, Settings, Transaction } from '../types'
+import type { Category, Report, Settings, Transaction } from '../types'
 
 export class MiVidaDB extends Dexie {
   settings!: EntityTable<Settings, 'id'>
   categories!: EntityTable<Category, 'id'>
   transactions!: EntityTable<Transaction, 'id'>
-  funds!: EntityTable<Fund, 'id'>
   reports!: EntityTable<Report, 'id'>
 
   constructor() {
@@ -29,10 +28,11 @@ export class MiVidaDB extends Dexie {
       reviews: null,
       reports: 'id, date',
     })
+    this.version(4).stores({ transactions: 'id, date, kind, categoryId', funds: null })
   }
 }
 
 export const db = new MiVidaDB()
 
 /** Tablas con datos del usuario (los informes se leen de la nube y no entran en la copia) */
-export const dataTables = () => [db.settings, db.categories, db.transactions, db.funds]
+export const dataTables = () => [db.settings, db.categories, db.transactions]

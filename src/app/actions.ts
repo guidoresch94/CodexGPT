@@ -3,12 +3,17 @@ import type { Transaction } from '../types'
 
 export type TxDraft = Partial<Transaction>
 
+/** Todo lo que no es una de las tres pantallas se abre como hoja encima */
 export interface Actions {
-  /** Abre el formulario de movimiento (vacío o para editar) */
+  /** Movimiento, vacío o para editar */
   openTx: (initial?: TxDraft) => void
-  /** Abre la ficha de una categoría: evolución, comercios y tope */
-  openCategory: (id: string) => void
+  /** Ficha de una categoría; con mes, abre en ese mes */
+  openCategory: (id: string, month?: string) => void
+  /** Pegar un extracto o contar gastos con palabras */
+  openCargar: () => void
+  openAjustes: () => void
 }
 
-export const ActionsCtx = createContext<Actions>({ openTx: () => {}, openCategory: () => {} })
+const none = () => {}
+export const ActionsCtx = createContext<Actions>({ openTx: none, openCategory: none, openCargar: none, openAjustes: none })
 export const useActions = () => useContext(ActionsCtx)

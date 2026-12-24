@@ -2,12 +2,12 @@ import { liveQuery } from 'dexie'
 import { useSyncExternalStore } from 'react'
 import { dataTables, db } from './schema'
 import { capability, inArtifact } from '../lib/platform'
-import type { Category, Fund, Report, Settings, Transaction } from '../types'
+import type { Category, Report, Settings, Transaction } from '../types'
 
 /**
  * Copia en la nube (base de datos privada del artefacto de Claude).
  * IndexedDB es el almacén de trabajo; acá se refleja en documentos:
- *   data/users/<id>/config      → ajustes, categorías, ahorros
+ *   data/users/<id>/config      → ajustes y categorías
  *   data/users/<id>/tx-AAAA-MM  → movimientos de ese mes
  *   data/users/<id>/informes    → análisis escritos por Claude (la app solo los lee)
  * Cualquier otro documento se ignora y no se toca.
@@ -56,9 +56,9 @@ const byIdSort = <T extends { id: string }>(a: T[]) => [...a].sort((x, y) => (x.
 /** JSON con las claves ordenadas: el orden puede cambiar al ir y volver de la nube */
 const stable = (v: unknown) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x))
 
-function toBodies(settings: Settings[], categories: Category[], funds: Fund[], transactions: Transaction[]): Bodies {
+function toBodies(settings: Settings[], categories: Category[], transactions: Transaction[]): Bodies {
   const out: Bodies = new Map()
-  out.set('config', { v: 3, settings, categories: byIdSort(categories), funds: byIdSort(funds) })
+  out.set('config', { v: 4, settings, categories: byIdSort(categories) })
   const months = new Map<string, Transaction[]>()
   for (const t of transactions) {
     const m = t.date.slice(0, 7)
@@ -68,7 +68,7 @@ function toBodies(settings: Settings[], categories: Category[], funds: Fund[], t
   return out
 }
 
-const localBodies = async () => toBodies(await db.settings.toArray(), await db.categories.toArray(), await db.funds.toArray(), await db.transactions.toArray())
+const localBodies = async () => toBodies(await db.settings.toArray(), await db.categories.toArray(), await db.transactions.toArray())
 
 let coll: Coll | null = null
 /** Lo último que sabemos que hay en la nube, por documento */
@@ -100,11 +100,11 @@ export async function pullFromCloud(onlyIfClean = false): Promise<PullResult> {
     setStatus('error')
     return 'error'
   }
-  const config = docs.get('config') as { settings?: Settings[]; categories?: Category[]; funds?: Fund[] } | undefined
+  const config = docs.get('config') as { settings?: Settings[]; categories?: Category[] } | undefined
   if (!config) return 'vacia'
   const transactions: Transaction[] = []
   for (const [id, body] of docs) if (id.startsWith('tx-')) transactions.push(...((body.items as Transaction[]) ?? []))
-  const remote = toBodies(config.settings ?? [], config.categories ?? [], config.funds ?? [], transactions)
+  const remote = toBodies(config.settings ?? [], config.categories ?? [], transactions)
   const reports = ((docs.get('informes')?.items as Report[]) ?? []).filter((r) => r?.id && r.date)
 
   if (onlyIfClean) {
@@ -116,7 +116,6 @@ export async function pullFromCloud(onlyIfClean = false): Promise<PullResult> {
     await Promise.all([...dataTables(), db.reports].map((t) => t.clear()))
     await db.settings.bulkPut(config.settings ?? [])
     await db.categories.bulkPut(config.categories ?? [])
-    await db.funds.bulkPut(config.funds ?? [])
     await db.transactions.bulkPut(transactions)
     await db.reports.bulkPut(reports)
   })

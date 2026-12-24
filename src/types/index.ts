@@ -3,7 +3,8 @@ export type ID = string
 /** Fecha en formato ISO corto: AAAA-MM-DD */
 export type DateStr = string
 
-export type CategoryType = 'fijo' | 'variable' | 'ingreso'
+/** variable = día a día (cuenta para el límite); puntual = casa, viajes: no pasa todos los meses */
+export type CategoryType = 'fijo' | 'variable' | 'puntual' | 'ingreso'
 
 export interface Category {
   id: ID
@@ -14,13 +15,12 @@ export interface Category {
   /** Tope mensual (0 = sin tope) */
   monthlyBudget: number
   type: CategoryType
-  /** Cuenta para el % del sueldo en vivienda */
-  housing?: boolean
   archived: boolean
   order: number
 }
 
-export type TxKind = 'gasto' | 'ingreso' | 'transferencia'
+/** inversion = plata que pasa a invertida; neutro = devolución de un gasto que ya figura en cero */
+export type TxKind = 'gasto' | 'ingreso' | 'inversion' | 'neutro'
 
 export interface SharedInfo {
   total: number
@@ -34,30 +34,19 @@ export interface Transaction {
   amount: number
   kind: TxKind
   categoryId?: ID
-  /** transferencia → ahorro destino; gasto → pagado desde ese ahorro (no cuenta en los topes del mes) */
-  fundId?: ID
   note?: string
   paymentMethod?: string
   shared?: SharedInfo
   /** Devolución (ej. Bizum recibido por una cena): resta del gasto de su categoría */
   refund?: boolean
+  /** Clasificado con dudas: aparece en «Para revisar» */
+  pending?: boolean
   /** Texto original del banco y huella para no importar dos veces */
   merchant?: string
   importHash?: string
+  /** Día en que salió del banco (inversiones: la tarjeta tarda unos días) */
+  posted?: DateStr
   createdAt: number
-}
-
-export interface Fund {
-  id: ID
-  name: string
-  icon: string
-  color: string
-  target?: number
-  deadline?: DateStr
-  initialBalance: number
-  note?: string
-  archived: boolean
-  order: number
 }
 
 export type Theme = 'oscuro' | 'claro' | 'sistema'
@@ -65,12 +54,18 @@ export type Theme = 'oscuro' | 'claro' | 'sistema'
 export interface Settings {
   id: 'main'
   monthlyIncome: number
-  housingTarget: number // % máximo del sueldo en vivienda
+  /** Límite mensual para el día a día (categorías «variable») */
+  dayLimit: number
+  /** Saldo del banco al cierre de cada día, según los extractos */
+  balances?: { d: DateStr; b: number }[]
+  /** Cuánto vale hoy lo invertido, si lo cargaste (si no, se usa lo aportado) */
+  investValue?: { amount: number; date: DateStr }
+  /** Meta de plata total */
+  goal?: number
   theme: Theme
-  name: string
   paymentMethods: string[]
   dataVersion?: number
-  /** Comercio normalizado → categoría (o 'ignorar'), aprendido al clasificar */
+  /** Comercio normalizado → categoría (o 'ignorar' / 'inversion'), aprendido al clasificar */
   merchantRules?: Record<string, string>
   /** Fecha (AAAA-MM-DD) del último extracto importado */
   lastImport?: string
@@ -94,5 +89,4 @@ export interface Backup {
   settings: Settings[]
   categories: Category[]
   transactions: Transaction[]
-  funds: Fund[]
 }

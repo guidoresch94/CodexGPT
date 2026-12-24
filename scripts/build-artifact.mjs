@@ -16,7 +16,7 @@ const html = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mi Vida</title>
-<meta name="claude:search" content="App personal de gastos: extractos del banco, análisis por categoría y comercio, topes mensuales y ahorros">
+<meta name="claude:search" content="App personal de gastos: extractos del banco, análisis por categoría y comercio, límite diario, topes, saldo e inversiones">
 <meta name="theme-color" content="#f2f2f7">
 <style>${css}</style>
 </head>

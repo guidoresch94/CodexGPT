@@ -1,7 +1,7 @@
 import { db } from './schema'
 import type { AppData } from './hooks'
 import type { Classified } from '../lib/importer'
-import { isAlreadyImported } from '../lib/importer'
+import { closingBalances, isAlreadyImported } from '../lib/importer'
 import { today } from '../lib/dates'
 import { uid } from '../lib/format'
 import type { Transaction } from '../types'
@@ -33,7 +33,9 @@ export function planImport(items: Classified[], choice: ImportChoice, currentRul
       merges.push({ id: it.duplicateOf.id, importHash: it.hash, merchant })
       continue
     }
-    const categoryId = picked ?? it.categoryId
+    const categoryId = it.kind === 'inversion' ? undefined : (picked ?? it.categoryId)
+    // Con dudas entra igual, con la mejor sugerencia, y queda en «Para revisar»
+    const pending = !picked && it.kind !== 'inversion' && (it.confidence === 'pista' || it.confidence === 'nada' || !categoryId)
     const concept = it.row.concept.toLowerCase()
     const tx: Transaction = {
       id: uid(),
@@ -44,25 +46,25 @@ export function planImport(items: Classified[], choice: ImportChoice, currentRul
       refund: it.refund || undefined,
       merchant,
       note: choice.notes?.[it.key]?.trim() || undefined,
+      pending: pending || undefined,
       importHash: it.hash,
+      posted: it.kind === 'inversion' ? it.row.posted : undefined,
       paymentMethod: concept === 'bizum' ? 'Bizum' : it.isDebit ? 'Domiciliación' : /tarjeta/i.test(it.row.detail) ? 'Tarjeta' : undefined,
       createdAt: Date.now(),
     }
     txs.push(tx)
   }
 
-  // Reglas aprendidas: la próxima vez, ese comercio se clasifica solo
+  // Solo se aprende lo que alguien eligió: una sugerencia sin confirmar no es una regla
   const rules = { ...currentRules }
-  const learned = new Set<string>()
-  for (const it of items) {
-    const picked = choice.byKey[it.key] ?? (it.ignore ? 'ignorar' : it.categoryId)
-    if (!picked || isAlreadyImported(it)) continue
-    if (rules[it.key] !== picked) learned.add(it.key)
-    rules[it.key] = picked
-  }
-
-  return { txs, merges, rules, ignored, learned: learned.size }
+  for (const [key, picked] of Object.entries(choice.byKey)) if (picked) rules[key] = picked
+  const balances = closingBalances(items.map((i) => i.row))
+  return { txs, merges, rules, ignored, balances }
 }
+
+/** Junta los saldos nuevos con los que ya estaban (gana el extracto nuevo) */
+export const mergeBalances = (old: { d: string; b: number }[] = [], fresh: { d: string; b: number }[]) =>
+  [...new Map([...old, ...fresh].map((x) => [x.d, x.b]))].map(([d, b]) => ({ d, b })).sort((a, b) => (a.d < b.d ? -1 : 1))
 
 /** Guarda lo importado */
 export async function commitImport(items: Classified[], choice: ImportChoice, data: AppData) {
@@ -70,14 +72,14 @@ export async function commitImport(items: Classified[], choice: ImportChoice, da
   await db.transaction('rw', [db.transactions, db.settings], async () => {
     await db.transactions.bulkPut(plan.txs)
     for (const m of plan.merges) await db.transactions.update(m.id, { importHash: m.importHash, merchant: m.merchant })
-    await db.settings.update('main', { merchantRules: plan.rules, lastImport: today() })
+    await db.settings.update('main', { merchantRules: plan.rules, lastImport: today(), balances: mergeBalances(data.settings.balances, plan.balances) })
   })
-  return { created: plan.txs.length, merged: plan.merges.length, ignored: plan.ignored, learned: plan.learned }
+  return { created: plan.txs.length, merged: plan.merges.length, pending: plan.txs.filter((t) => t.pending).length }
 }
 
-/** Guarda los movimientos que propuso la IA */
-export async function saveDrafts(drafts: { date: string; amount: number; kind: 'gasto' | 'ingreso'; categoryId?: string; note: string; refund: boolean }[]) {
-  const txs: Transaction[] = drafts.map((d) => ({ id: uid(), date: d.date, amount: d.amount, kind: d.kind, categoryId: d.categoryId, note: d.note || undefined, refund: d.refund || undefined, createdAt: Date.now() }))
+/** Guarda los movimientos que propuso la IA; los que no tiene claros quedan en «Para revisar» */
+export async function saveDrafts(drafts: { date: string; amount: number; kind: 'gasto' | 'ingreso'; categoryId?: string; note: string; refund: boolean; confidence: number }[]) {
+  const txs: Transaction[] = drafts.map((d) => ({ id: uid(), date: d.date, amount: d.amount, kind: d.kind, categoryId: d.categoryId, note: d.note || undefined, refund: d.refund || undefined, pending: !d.categoryId || d.confidence < 0.6 || undefined, createdAt: Date.now() }))
   await db.transactions.bulkPut(txs)
-  return txs.map((t) => t.id)
+  return { created: txs.length, merged: 0, pending: txs.filter((t) => t.pending).length }
 }

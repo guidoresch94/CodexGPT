@@ -1,21 +1,18 @@
-import { ChartColumn, House, List, Plus, Target } from 'lucide-react'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Landmark, LayoutGrid, Plus, Sun } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useData } from '../db/hooks'
 import { ensureData } from '../db/seed'
 import { connectCloud, pullFromCloud, startAutoSave } from '../db/cloud'
 import { ToastProvider } from '../components/Toast'
 import { Button, cx, Sheet } from '../components/ui'
-import { Inicio } from '../modules/inicio/Inicio'
-import { Movimientos } from '../modules/finanzas/Movimientos'
-import { Categorias } from '../modules/finanzas/Categorias'
-import { CategorySheet } from '../modules/finanzas/CategorySheet'
-import { TxForm } from '../modules/finanzas/TxForm'
-import { Importar } from '../modules/finanzas/Importar'
-import { Asistente } from '../modules/finanzas/Asistente'
-import { Analisis } from '../modules/analisis/Analisis'
-import { Metas } from '../modules/metas/Metas'
-import { Ajustes } from '../modules/ajustes/Ajustes'
-import { ActionsCtx, type TxDraft } from './actions'
+import { Hoy } from '../modules/hoy/Hoy'
+import { Gastos } from '../modules/gastos/Gastos'
+import { Plata } from '../modules/plata/Plata'
+import { TxForm } from '../modules/hojas/TxForm'
+import { CategorySheet } from '../modules/hojas/CategorySheet'
+import { Cargar } from '../modules/hojas/Cargar'
+import { Ajustes } from '../modules/hojas/Ajustes'
+import { ActionsCtx, type Actions, type TxDraft } from './actions'
 import { go, useRoute, type Route } from './router'
 
 type Stage = 'cargando' | 'lista' | 'sin-nube'
@@ -71,75 +68,80 @@ function useTheme(theme: string | undefined) {
   }, [theme])
 }
 
+type Open = { is: 'tx'; draft: TxDraft } | { is: 'cat'; id: string; month?: string } | { is: 'cargar' } | { is: 'ajustes' }
+
 function Shell() {
   const data = useData()
-  const { route, param } = useRoute()
-  const [tx, setTx] = useState<TxDraft | null>(null)
-  const [cat, setCat] = useState<string | null>(null)
-  const openTx = useCallback((initial?: TxDraft) => setTx(initial ?? {}), [])
-  const closeTx = useCallback(() => setTx(null), [])
-  const openCategory = useCallback((id: string) => setCat(id), [])
-  const closeCat = useCallback(() => setCat(null), [])
+  const route = useRoute()
+  // Hojas apiladas: desde una categoría o desde Ajustes se puede abrir otra encima
+  const [stack, setStack] = useState<Open[]>([])
+  const push = useCallback((o: Open) => setStack((s) => [...s, o]), [])
+  const close = useCallback(() => setStack((s) => s.slice(0, -1)), [])
+  const actions = useMemo<Actions>(
+    () => ({
+      openTx: (draft) => push({ is: 'tx', draft: draft ?? {} }),
+      openCategory: (id, month) => push({ is: 'cat', id, month }),
+      openCargar: () => push({ is: 'cargar' }),
+      openAjustes: () => push({ is: 'ajustes' }),
+    }),
+    [push],
+  )
   useTheme(data?.settings.theme)
 
   if (!data) return <Splash />
 
-  const pages: Record<Route, () => ReactNode> = {
-    inicio: () => <Inicio data={data} />,
-    movimientos: () => <Movimientos data={data} filter={param} />,
-    analisis: () => <Analisis data={data} />,
-    metas: () => <Metas data={data} tab={param} />,
-    ajustes: () => <Ajustes data={data} />,
-    categorias: () => <Categorias data={data} />,
-    importar: () => <Importar data={data} />,
-    asistente: () => <Asistente data={data} />,
+  const sheet = (o: Open): { title: string; full?: boolean; body: ReactNode } => {
+    if (o.is === 'tx') return { title: o.draft.id ? 'Editar movimiento' : 'Nuevo movimiento', full: true, body: <TxForm data={data} initial={o.draft} onClose={close} /> }
+    if (o.is === 'cargar') return { title: 'Cargar movimientos', body: <Cargar data={data} onClose={close} /> }
+    if (o.is === 'ajustes') return { title: 'Ajustes', full: true, body: <Ajustes data={data} /> }
+    const c = data.catMap.get(o.id)
+    return { title: c ? `${c.icon} ${c.name}` : 'Categoría', full: true, body: <CategorySheet data={data} id={o.id} month={o.month} onClose={close} /> }
   }
-  const c = cat ? data.catMap.get(cat) : undefined
 
   return (
-    <ActionsCtx.Provider value={{ openTx, openCategory }}>
-      <main className="mx-auto min-h-dvh max-w-lg px-4 pb-28 pt-2 lg:max-w-5xl">
-        <div key={route + (param ?? '')} className="animate-page">
-          {pages[route]()}
+    <ActionsCtx.Provider value={actions}>
+      <main className="mx-auto min-h-dvh max-w-lg px-4 pb-32 lg:max-w-5xl">
+        <div key={route} className="animate-page">
+          {route === 'hoy' ? <Hoy data={data} /> : route === 'gastos' ? <Gastos data={data} /> : <Plata data={data} />}
         </div>
       </main>
-      <BottomNav route={route} onAdd={() => openTx()} />
-      <Sheet open={!!c} onClose={closeCat} title={c ? `${c.icon} ${c.name}` : ''}>
-        {c && <CategorySheet key={c.id} data={data} id={c.id} onClose={closeCat} />}
-      </Sheet>
-      <Sheet open={!!tx} onClose={closeTx} title={tx?.id ? 'Editar movimiento' : 'Nuevo movimiento'} full>
-        {tx && <TxForm key={tx.id ?? 'new'} data={data} initial={tx} onClose={closeTx} />}
-      </Sheet>
+      <Nav route={route} onAdd={() => actions.openTx()} />
+      {stack.map((o, i) => {
+        const s = sheet(o)
+        return (
+          <Sheet key={i} open onClose={close} title={s.title} full={s.full} top={i === stack.length - 1}>
+            {s.body}
+          </Sheet>
+        )
+      })}
     </ActionsCtx.Provider>
   )
 }
 
-const NAV: { route: Route; label: string; icon: typeof House; also?: Route[] }[] = [
-  { route: 'inicio', label: 'Inicio', icon: House, also: ['ajustes'] },
-  { route: 'movimientos', label: 'Movimientos', icon: List, also: ['importar', 'asistente'] },
-  { route: 'analisis', label: 'Análisis', icon: ChartColumn },
-  { route: 'metas', label: 'Metas', icon: Target, also: ['categorias'] },
+const NAV: { route: Route; label: string; icon: typeof Sun }[] = [
+  { route: 'hoy', label: 'Hoy', icon: Sun },
+  { route: 'gastos', label: 'Gastos', icon: LayoutGrid },
+  { route: 'plata', label: 'Plata', icon: Landmark },
 ]
 
-function BottomNav({ route, onAdd }: { route: Route; onAdd: () => void }) {
-  const item = (n: (typeof NAV)[number]) => {
-    const on = route === n.route || n.also?.includes(route)
-    return (
-      <button key={n.route} onClick={() => go(n.route)} aria-current={on ? 'page' : undefined} className={cx('press flex min-h-[54px] flex-1 flex-col items-center justify-center gap-0.5 text-[12px] font-medium', on ? 'text-accent' : 'text-slate-500')}>
-        <n.icon size={24} strokeWidth={on ? 2.4 : 1.8} />
-        {n.label}
-      </button>
-    )
-  }
+/** Barra flotante: tres pantallas y el botón para anotar, al alcance del pulgar */
+function Nav({ route, onAdd }: { route: Route; onAdd: () => void }) {
   return (
-    <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-ios-sep bg-ios-bg/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl">
-      <div className="mx-auto flex max-w-lg items-center px-1">
-        {NAV.slice(0, 2).map(item)}
-        <button onClick={onAdd} aria-label="Agregar movimiento" className="press mx-1 grid h-[50px] w-[50px] shrink-0 place-items-center rounded-full bg-accent text-white dark:text-black">
-          <Plus size={28} strokeWidth={2.5} />
-        </button>
-        {NAV.slice(2).map(item)}
-      </div>
-    </nav>
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center gap-3 px-4 pb-[max(env(safe-area-inset-bottom),14px)]">
+      <nav className="pointer-events-auto flex flex-1 rounded-full bg-ios-card/90 p-1.5 shadow-[0_6px_28px_rgba(0,0,0,0.16)] ring-1 ring-ios-sep backdrop-blur-xl sm:max-w-sm">
+        {NAV.map((n) => {
+          const on = route === n.route
+          return (
+            <button key={n.route} onClick={() => go(n.route)} aria-current={on ? 'page' : undefined} className={cx('press flex min-h-12 flex-1 items-center justify-center gap-1.5 rounded-full text-[15px] font-semibold', on ? 'bg-accent/12 text-accent' : 'text-slate-500')}>
+              <n.icon size={20} strokeWidth={on ? 2.4 : 2} />
+              {n.label}
+            </button>
+          )
+        })}
+      </nav>
+      <button onClick={onAdd} aria-label="Anotar un gasto" className="press pointer-events-auto grid h-[60px] w-[60px] shrink-0 place-items-center rounded-full bg-accent text-white shadow-[0_6px_28px_rgba(0,0,0,0.2)] dark:text-black">
+        <Plus size={30} strokeWidth={2.5} />
+      </button>
+    </div>
   )
 }

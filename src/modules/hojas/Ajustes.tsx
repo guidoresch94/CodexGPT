@@ -1,22 +1,22 @@
-import { ArrowLeft, ChevronRight, Download, Upload, X } from 'lucide-react'
+import { ChevronRight, Download, Plus, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { go } from '../../app/router'
 import { db } from '../../db/schema'
 import type { AppData } from '../../db/hooks'
 import { download, exportBackup, importBackup, transactionsXlsx } from '../../db/backup'
 import { resetAll } from '../../db/seed'
 import { today } from '../../lib/dates'
-import { parseAmount } from '../../lib/format'
-import type { Backup, Settings, Theme } from '../../types'
+import { money0, parseAmount } from '../../lib/format'
+import type { Backup, Category, Settings, Theme } from '../../types'
+import { CategoryEditor } from './CategoryEditor'
 import { useSyncStatus } from '../../db/cloud'
 import { useToast } from '../../components/Toast'
-import { Button, Card, Field, Input, List, PageHeader, Segmented, SectionTitle, Sheet } from '../../components/ui'
+import { Button, Card, CatIcon, Field, Input, List, Segmented, SectionTitle, Sheet } from '../../components/ui'
 
 export function Ajustes({ data }: { data: AppData }) {
   const toast = useToast()
   const { settings } = data
   const fileRef = useRef<HTMLInputElement>(null)
-  const [method, setMethod] = useState('')
+  const [cat, setCat] = useState<Partial<Category> | null>(null)
   const sync = useSyncStatus()
   /** Confirmación dentro de la app (el visor de Claude no muestra confirm()) */
   const [ask, setAsk] = useState<{ text: string; ok: string; run: () => Promise<void> } | null>(null)
@@ -50,11 +50,11 @@ export function Ajustes({ data }: { data: AppData }) {
   }
 
   const exportXlsx = () =>
-    download(`movimientos-${today()}.xlsx`, transactionsXlsx(data.transactions, data.catMap, (id) => data.fundMap.get(id ?? '')?.name ?? ''), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    download(`movimientos-${today()}.xlsx`, transactionsXlsx(data.transactions, data.catMap), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
   const reset = () =>
     setAsk({
-      text: 'Se borran todos los movimientos, categorías, topes y ahorros, también en tu cuenta de Claude. No se puede deshacer: descargá antes una copia.',
+      text: 'Se borran todos los movimientos, categorías y topes, también en tu cuenta de Claude. No se puede deshacer: descargá antes una copia.',
       ok: 'Borrar todo',
       run: async () => {
         await resetAll()
@@ -62,24 +62,11 @@ export function Ajustes({ data }: { data: AppData }) {
       },
     })
 
-  const addMethod = () => {
-    const m = method.trim()
-    if (!m || settings.paymentMethods.includes(m)) return
-    set({ paymentMethods: [...settings.paymentMethods, m] })
-    setMethod('')
-  }
-
   return (
-    <div className="mx-auto max-w-2xl">
-      <button onClick={() => go('inicio')} className="flex min-h-11 items-center gap-1 text-[17px] text-accent">
-        <ArrowLeft size={20} /> Inicio
-      </button>
-      <PageHeader title="Ajustes" />
-
-      <SectionTitle>Tu sueldo</SectionTitle>
-      <Card className="space-y-4">
-        <Field label="Neto al mes (€)" hint="Para saber cuánto te dejan libre los topes.">
-          <Input inputMode="decimal" defaultValue={String(settings.monthlyIncome)} onBlur={(e) => set({ monthlyIncome: parseAmount(e.target.value) })} />
+    <div>
+      <Card>
+        <Field label="Tu sueldo neto al mes (€)" hint="Para calcular cuánto te queda en un mes normal.">
+          <Input inputMode="decimal" defaultValue={String(settings.monthlyIncome).replace('.', ',')} onBlur={(e) => set({ monthlyIncome: parseAmount(e.target.value) })} />
         </Field>
       </Card>
 
@@ -96,29 +83,32 @@ export function Ajustes({ data }: { data: AppData }) {
         />
       </Card>
 
-      <SectionTitle>Personalizar</SectionTitle>
+      <SectionTitle
+        action={
+          <button onClick={() => setCat({})} className="press flex min-h-11 items-center gap-1 text-[16px] font-medium text-accent">
+            <Plus size={18} /> Nueva
+          </button>
+        }
+      >
+        Categorías
+      </SectionTitle>
       <List>
-        <LinkRow label="Categorías y topes" onClick={() => go('categorias')} />
-        <LinkRow label="Ahorros" onClick={() => go('metas', 'ahorros')} />
-      </List>
-
-      <SectionTitle>Métodos de pago</SectionTitle>
-      <Card>
-        <div className="flex flex-wrap gap-2">
-          {settings.paymentMethods.map((m) => (
-            <span key={m} className="flex items-center gap-1 rounded-full bg-ios-fill py-1 pl-4 pr-1 text-[15px]">
-              {m}
-              <button onClick={() => set({ paymentMethods: settings.paymentMethods.filter((x) => x !== m) })} aria-label={`Quitar ${m}`} className="grid h-9 w-9 place-items-center rounded-full">
-                <X size={16} />
-              </button>
-            </span>
+        {[...data.categories]
+          .sort((a, b) => Number(a.archived) - Number(b.archived) || a.order - b.order)
+          .map((c) => (
+            <button key={c.id} onClick={() => setCat(c)} className="flex w-full items-center gap-3 px-4 py-2.5 text-left active:bg-ios-fill">
+              <CatIcon icon={c.icon} color={c.color} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[17px]">{c.name}</span>
+                <span className="block text-[14px] text-slate-500">
+                  {c.archived ? 'Archivada' : { variable: 'Día a día', fijo: 'Fijo', puntual: 'Puntual', ingreso: 'Ingreso' }[c.type]}
+                  {c.monthlyBudget > 0 && ` · tope ${money0(c.monthlyBudget)}`}
+                </span>
+              </span>
+              <ChevronRight size={18} className="text-slate-400" />
+            </button>
           ))}
-        </div>
-        <div className="mt-3 flex gap-2">
-          <Input value={method} onChange={(e) => setMethod(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addMethod()} placeholder="Ej. Revolut" />
-          <Button variant="soft" onClick={addMethod}>Agregar</Button>
-        </div>
-      </Card>
+      </List>
 
       <SectionTitle>Copia de seguridad</SectionTitle>
       <Card className="space-y-2">
@@ -137,6 +127,9 @@ export function Ajustes({ data }: { data: AppData }) {
       </Card>
 
 
+      <Sheet open={!!cat} onClose={() => setCat(null)} title={cat?.id ? 'Editar categoría' : 'Nueva categoría'}>
+        {cat && <CategoryEditor key={cat.id ?? 'nueva'} data={data} initial={cat} onSaved={() => setCat(null)} />}
+      </Sheet>
       <Sheet open={!!ask} onClose={() => setAsk(null)} title="¿Seguro?">
         {ask && (
           <div className="space-y-4">
@@ -159,15 +152,6 @@ export function Ajustes({ data }: { data: AppData }) {
         )}
       </Sheet>
     </div>
-  )
-}
-
-function LinkRow({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <button onClick={onClick} className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[17px]">
-      {label}
-      <ChevronRight size={16} className="text-slate-400" />
-    </button>
   )
 }
 

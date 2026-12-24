@@ -1,29 +1,22 @@
 import { useSyncExternalStore } from 'react'
 
-export type Route = 'inicio' | 'movimientos' | 'analisis' | 'metas' | 'ajustes' | 'categorias' | 'importar' | 'asistente'
-
-interface State {
-  route: Route
-  /** movimientos: id de categoría, 'sin-clasificar' o 'm:<comercio>'; metas: pestaña */
-  param?: string
-}
+export type Route = 'hoy' | 'gastos' | 'plata'
 
 /** Router mínimo en memoria (los artefactos de Claude no permiten rutas en el hash) */
-let state: State = { route: 'inicio' }
+let route: Route = 'hoy'
 const listeners = new Set<() => void>()
 
-export function useRoute() {
-  return useSyncExternalStore(
+export const useRoute = () =>
+  useSyncExternalStore(
     (l) => {
       listeners.add(l)
       return () => listeners.delete(l)
     },
-    () => state,
+    () => route,
   )
-}
 
-export const go = (route: Route, param?: string) => {
-  state = { route, param }
+export const go = (r: Route) => {
+  route = r
   listeners.forEach((l) => l())
   window.scrollTo(0, 0)
 }

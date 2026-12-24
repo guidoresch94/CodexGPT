@@ -1,8 +1,5 @@
-import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useEffect, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
-import { level, type Level } from '../lib/calc'
-import { money0 } from '../lib/format'
-import { fmtMonth, shiftMonth } from '../lib/dates'
 
 export const cx = (...c: (string | false | undefined | null)[]) => c.filter(Boolean).join(' ')
 
@@ -23,8 +20,8 @@ export function Card({ children, className, onClick }: { children: ReactNode; cl
 
 export function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
-    <div className="mb-1.5 mt-7 flex items-end justify-between px-4">
-      <h2 className="text-[13px] font-normal uppercase tracking-wide text-slate-500">{children}</h2>
+    <div className="mb-2.5 mt-8 flex min-h-8 items-center justify-between px-1">
+      <h2 className="font-display text-[22px] font-bold leading-tight tracking-tight">{children}</h2>
       {action}
     </div>
   )
@@ -102,26 +99,9 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
   )
 }
 
-const barColor: Record<Level, string> = { ok: 'bg-emerald-500', warn: 'bg-amber-400', over: 'bg-red-500' }
-export const levelText: Record<Level, string> = {
-  ok: 'text-emerald-600 dark:text-emerald-400',
-  warn: 'text-amber-600 dark:text-amber-400',
-  over: 'text-red-600 dark:text-red-400',
-}
-
-export function ProgressBar({ value, max, color, thin, fixed }: { value: number; max: number; color?: string; thin?: boolean; fixed?: boolean }) {
-  const pct = max > 0 ? Math.min(100, (value / max) * 100) : value > 0 ? 100 : 0
-  const lvl = level(value, max, fixed)
-  return (
-    <div className={cx('w-full overflow-hidden rounded-full bg-ios-fill', thin ? 'h-1.5' : 'h-2.5')}>
-      <div className={cx('h-full rounded-full transition-all', !color && barColor[lvl])} style={{ width: `${pct}%`, background: color }} />
-    </div>
-  )
-}
-
-export function Sheet({ open, onClose, title, children, full }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; full?: boolean }) {
+export function Sheet({ open, onClose, title, children, full, top = true }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; full?: boolean; top?: boolean }) {
   useEffect(() => {
-    if (!open) return
+    if (!open || !top) return
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
     const prev = document.body.style.overflow
@@ -130,22 +110,22 @@ export function Sheet({ open, onClose, title, children, full }: { open: boolean;
       window.removeEventListener('keydown', onKey)
       document.body.style.overflow = prev
     }
-  }, [open, onClose])
+  }, [open, onClose, top])
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
       <div className="absolute inset-0 bg-black/40 animate-fade" onClick={onClose} />
       <div
         className={cx(
-          'relative flex w-full max-w-lg flex-col rounded-t-[14px] bg-ios-bg pb-[env(safe-area-inset-bottom)] shadow-2xl animate-up sm:rounded-[14px]',
+          'relative flex w-full max-w-lg flex-col rounded-t-[26px] bg-ios-bg pb-[env(safe-area-inset-bottom)] shadow-2xl animate-up sm:rounded-[26px]',
           full ? 'h-[94dvh]' : 'max-h-[94dvh]',
         )}
       >
         <div className="mx-auto mt-1.5 h-[5px] w-9 rounded-full bg-slate-300 dark:bg-slate-600" />
         <div className="relative flex items-center justify-center px-14 pb-3 pt-2.5">
           <h3 className="truncate text-[17px] font-semibold">{title}</h3>
-          <button onClick={onClose} className="absolute right-4 grid h-[30px] w-[30px] place-items-center rounded-full bg-ios-fill text-slate-500" aria-label="Cerrar">
-            <X size={16} strokeWidth={2.5} />
+          <button onClick={onClose} className="absolute right-2 grid h-11 w-11 place-items-center rounded-full text-slate-500" aria-label="Cerrar">
+            <X size={22} />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">{children}</div>
@@ -173,48 +153,7 @@ export function CatIcon({ icon, color, size = 'md' }: { icon: string; color: str
   )
 }
 
-export function PageHeader({ title, subtitle, right }: { title: string; subtitle?: string; right?: ReactNode }) {
-  return (
-    <header className="flex items-end justify-between gap-3 px-1 pb-3 pt-3">
-      <div className="min-w-0">
-        {subtitle && <p className="text-[13px] font-semibold uppercase tracking-wide text-slate-500 first-letter:uppercase">{subtitle}</p>}
-        <h1 className="text-[34px] font-bold leading-tight tracking-[-0.02em]">{title}</h1>
-      </div>
-      {right}
-    </header>
-  )
-}
-
 /** Lista agrupada estilo iOS: filas con separadores con sangría */
 export function List({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cx('overflow-hidden rounded-[22px] bg-ios-card [&>*+*]:border-t [&>*+*]:border-ios-sep', className)}>{children}</div>
-}
-
-/** Cambia de mes dentro del rango con datos */
-export function MonthSwitcher({ value, min, max, onChange, light }: { value: string; min: string; max: string; onChange: (v: string) => void; light?: boolean }) {
-  const btn = cx('press grid h-11 w-11 place-items-center rounded-full disabled:opacity-25', light ? 'text-white' : 'text-accent')
-  return (
-    <div className="flex items-center">
-      <button onClick={() => onChange(shiftMonth(value, -1))} disabled={value <= min} className={cx(btn, '-ml-3')} aria-label="Mes anterior">
-        <ChevronLeft size={24} />
-      </button>
-      <span className="whitespace-nowrap text-[17px] font-semibold first-letter:uppercase">{fmtMonth(value)}</span>
-      <button onClick={() => onChange(shiftMonth(value, 1))} disabled={value >= max} className={btn} aria-label="Mes siguiente">
-        <ChevronRight size={24} />
-      </button>
-    </div>
-  )
-}
-
-/** Diferencia con el período anterior: rojo si gastaste más, verde si menos */
-export function Delta({ now, before, className }: { now: number; before?: number; className?: string }) {
-  if (before === undefined || (before < 1 && now < 1)) return null
-  const d = now - before
-  if (Math.abs(d) < 1) return <span className={cx('text-slate-500', className)}>igual</span>
-  return (
-    <span className={cx('tabular-nums', d > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400', className)}>
-      {d > 0 ? '+' : '−'}
-      {money0(Math.abs(d))}
-    </span>
-  )
 }

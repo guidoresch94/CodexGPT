@@ -17,6 +17,9 @@ export interface BankRow {
   /** Detalle (ej. "Pago con tarjeta", "ENVIADO: padel", "N 2026… Basic-Fit…") */
   detail: string
   amount: number
+  /** Fecha contable y saldo que queda después, si el extracto los trae */
+  posted?: DateStr
+  balance?: number
 }
 
 export type Bucket =
@@ -104,6 +107,8 @@ export function parseBankRows(rows: Rows): BankRow[] {
   const iDetail = col('movimiento', 'detalle')
   const iObs = col('observaciones', 'mas datos')
   const iAmount = col('importe', 'cantidad')
+  const iBalance = col('disponible', 'saldo')
+  const iPosted = h.indexOf('fecha')
   const out: BankRow[] = []
   for (const r of rows.slice(headerIdx + 1)) {
     const date = toISODate(r[iDate]) ?? toISODate(r[iDate2])
@@ -111,9 +116,18 @@ export function parseBankRows(rows: Rows): BankRow[] {
     const concept = String(r[iConcept] ?? '').trim()
     if (!date || amount === undefined || amount === 0 || !concept) continue
     const detail = [r[iDetail], r[iObs]].filter((x) => x && String(x).trim()).join(' · ')
-    out.push({ date, concept, detail, amount: round2(amount) })
+    out.push({ date, concept, detail, amount: round2(amount), posted: toISODate(r[iPosted]) ?? date, balance: iBalance < 0 ? undefined : toAmount(r[iBalance]) })
   }
   return out
+}
+
+/** Saldo al cierre de cada día. El banco lista del más nuevo al más viejo; si viene al revés, se da vuelta. */
+export function closingBalances(rows: BankRow[]): { d: DateStr; b: number }[] {
+  const list = rows.filter((r) => r.balance !== undefined && r.posted)
+  if (list.length && list[0].posted! < list[list.length - 1].posted!) list.reverse()
+  const out = new Map<DateStr, number>()
+  for (const r of list) if (!out.has(r.posted!)) out.set(r.posted!, r.balance!)
+  return [...out].map(([d, b]) => ({ d, b })).sort((a, b) => (a.d < b.d ? -1 : 1))
 }
 
 /**
@@ -149,12 +163,12 @@ function guessRows(rows: Rows): BankRow[] {
  * y días después solo con el comercio, siempre en un campo de 25 caracteres. Quedarse con ese
  * campo hace que el mismo pago tenga la misma huella en los dos extractos.
  */
-export const canonConcept = (concept: string) => norm(/\s{2,}\S*\s+[a-z]{2}\s*$/i.test(concept) || concept.length > 25 && /\s[a-z]{2}\s*$/i.test(concept) ? concept.slice(0, 25) : concept)
+export const canonConcept = (concept: string) => norm(/\s+barcelona\s+es\s*$/i.test(concept) ? concept.replace(/\s+barcelona\s+es\s*$/i, '') : /\s{2,}\S*\s+[a-z]{2}\s*$/i.test(concept) || concept.length > 25 && /\s[a-z]{2}\s*$/i.test(concept) ? concept.slice(0, 25) : concept)
 
 const canonDetail = (detail: string) => norm(detail).replace(/^(pago con tarjeta|otros)$/, '')
 
 /** Huella de un movimiento: fecha, importe y texto estable. No depende de cuándo se descargó el extracto. */
-const signature = (date: DateStr, amount: number, concept: string, detail: string) => `${date}|${Math.abs(amount).toFixed(2)}|${norm(concept.slice(0, 25))}|${canonDetail(detail)}`
+const signature = (date: DateStr, amount: number, concept: string, detail: string) => `${date}|${Math.abs(amount).toFixed(2)}|${canonConcept(concept).slice(0, 25).trim()}|${canonDetail(detail)}`
 
 /** Texto guardado en un movimiento → concepto y detalle del banco */
 export const splitMerchant = (merchant = '') => {
@@ -190,7 +204,10 @@ export function merchantKey(row: BankRow): string {
   if (/^transferencia/.test(c)) return `transferencia: ${d.split(/\s+/)[0] ?? ''}`.trim()
   if (/abono de nomina|nomina|sueldo/.test(c + ' ' + d)) return 'nomina'
   if (/ret\.? efectivo|cajero/.test(c)) return 'efectivo'
+  if (/amazon prime/.test(c)) return 'amazon prime'
+  if (/^uber *\*? *eats/.test(c)) return 'uber eats'
   const words = c
+    .replace(/^www[. ]\s*/, '')
     .replace(/^sq \*|\*/g, ' ')
     .replace(/[^a-z0-9&'\s.-]/g, ' ')
     .split(/\s+/)
@@ -202,6 +219,38 @@ export function merchantKey(row: BankRow): string {
   if (first.length <= 3 && words[1]) return `${first} ${words[1]}`
   return first
 }
+
+/** Las cadenas de siempre, con su nombre: el banco agrega la calle o recorta («Carref las glorias») */
+const BRANDS: [RegExp, string][] = [
+  [/^carref/, 'Carrefour'],
+  [/^mercadona/, 'Mercadona'],
+  [/^lidl/, 'Lidl'],
+  [/^aldi\b/, 'Aldi'],
+  [/^dia \d/, 'Dia'],
+  [/alcampo/, 'Alcampo'],
+  [/^(super\w* )?condis/, 'Condis'],
+  [/^consum\b/, 'Consum'],
+  [/^bon ?area/, 'Bon Àrea'],
+  [/^corp\.alimentaria/, 'Bon Àrea'],
+  [/^casa ametller/, 'Ametller Origen'],
+  [/^co aliment/, 'Coaliment'],
+  [/^tgtg/, 'Too Good To Go'],
+  [/^bk ?\d/, 'Burger King'],
+  [/^mc ?donald/, 'McDonald’s'],
+  [/^granier/, 'Granier'],
+  [/^365\b/, '365'],
+  [/^macxipa/, 'Macxipa'],
+  [/^media markt/, 'MediaMarkt'],
+  [/wallapop/, 'Wallapop'],
+  [/^cinesa|cinesa es/, 'Cinesa'],
+  [/^t mobilitat/, 'T-mobilitat'],
+  [/^freenow/, 'FreeNow'],
+  [/^playtomic/, 'Playtomic'],
+  [/^quantfury/, 'Quantfury'],
+  [/^disney/, 'Disney+'],
+  [/^google/, 'Google'],
+  [/^estanc|^expend[ei]d|^tabacs/, 'Estanco'],
+]
 
 /** Nombre para mostrar: "Lidl c casanova     barcelona es" → "Lidl c casanova"; un Bizum, por su concepto */
 export function bankLabel(concept: string, detail = '') {
@@ -220,12 +269,19 @@ export function bankLabel(concept: string, detail = '') {
   }
   if (/^ret\.? efectivo/.test(c)) return 'Efectivo del cajero'
   if (/^abono de nomina/.test(c)) return 'Nómina'
-  const name = (concept.length > 25 ? concept.slice(0, 25) : concept)
+  const brand = BRANDS.find(([re]) => re.test(c))
+  if (brand) return brand[1]
+  const short = concept.replace(/\s+barcelona\s+es\s*$/i, '')
+  const name = (short.length > 25 ? short.slice(0, 25) : short)
     .replace(/^sq \*/i, '')
     .replace(/\s{2,}.*$/, '')
+    .replace(/^www[. ]\s*/i, '')
+    .replace(/^mgp\*/i, '')
+    .replace(/\*\s*guido.*$/i, '')
+    .replace(/^(uber) \*eats/i, 'Uber Eats')
     .replace(/^google\*\s*(google\s*)?/i, 'Google ')
     // Códigos de pedido: "tgtg 82jtecnzkj910" → "tgtg"
-    .replace(/\s+(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{8,}\b/gi, '')
+    .replace(/[\s*]+(?=[a-z0-9-]*\d)(?=[a-z0-9-]*[a-z])[a-z0-9-]{7,}$/gi, '')
     .trim()
   return cap(name || concept)
 }
@@ -247,18 +303,18 @@ const DICT: [Bucket, RegExp][] = [
   ['efectivo', /ret\.? efectivo|cajero/],
   ['alquiler', /alquiler|lloguer|arrendamiento/],
   ['suministros', /endesa|naturgy|iberdrola|aigues|agua|holaluz|octopus|repsol luz|digi|movistar fibra|fibra/],
-  ['tabaco', /estanc|tabac|tabaco|vaper/],
+  ['tabaco', /estanc|expend[ei]d|loteri|tabac|tabaco|vaper/],
   ['deporte', /basic.?fit|\bpadel\b|playtomic|decathlon|esport|sport|gimnas|\bgym\b|basquet|basket|futbol|tenis/],
   ['delivery', /uber \*?eats|glovo|just eat|deliveroo|telepizza/],
-  ['super', /lidl|mercadona|alcampo|consum|caprabo|condis|coviran|ametller|bonpreu|bon preu|carref|aldi\b|\bspar\b|^dia\b|\bdia \d|supermerc|supermec|supermarket|\bsuper\b|co aliment|coaliment|guissona|tot alimentacio|tot fruita|fruiter|tgtg|too good|superstore|one stop|24h|iman traders|premmia|momtaz|faizan|tandy|bonarea|veritas|carnisseria|panaderia/],
+  ['super', /lidl|mercadona|alcampo|consum|caprabo|condis|coviran|ametller|bonpreu|bon preu|carref|aldi\b|\bspar\b|^dia\b|\bdia \d|supermerc|supermec|supermarket|\bsuper\b|co aliment|coaliment|guissona|tot alimentacio|tot fruita|fruiter|tgtg|too good|superstore|one stop|24h|iman traders|premmia|momtaz|faizan|tandy|bonarea|veritas|carnisseria|panaderia|bon area|alimentacio|supermercat|tots a taula/],
   ['cafe', /granier|^365\b|obrador|\bforn\b|cafe|coffee|caffe|pa i cafe|vivari|calidcafe|cal fuster|txots|a prop|starbucks|cake|cheesecake|pastisseria|bakery|croissant/],
-  ['restaurantes', /\bbar\b|restaur|bistro|burguer|burger|smash|pizza|thai|noodle|sushi|ramen|yo tei|kebab|kevabro|panas|ceviche|honest greens|lucciano|cuvee|yesterday|\blior\b|heladeria|helado|chalito|taberna|cerveceria|criscito|almogavares|llumi|parrilla|mc ?donald|\bbk\d|burger king|\bbk \w|tapas|brasa|taqueria|mexican|pintxo|anahuac|nou 115|casa estop|chiku/],
-  ['transporte', /bicing|renfe|\bave\b|\btmb\b|taxi|cabify|bolt|uber \*?trip|ballenoil|repsol|cepsa|galp|gasolin|mobilitat|parking|aparcament|t-usual|t-casual|alsa|vueling bus/],
+  ['restaurantes', /\bbar\b|restaur|bistro|burguer|burger|smash|pizza|thai|noodle|sushi|ramen|yo tei|kebab|kevabro|panas|ceviche|honest greens|lucciano|cuvee|yesterday|\blior\b|heladeria|helado|chalito|taberna|cerveceria|criscito|almogavares|llumi|parrilla|mc ?donald|\bbk\d|burger king|\bbk \w|tapas|brasa|taqueria|mexican|pizz|pintxo|latas|petit buda|bagoa|manolas|can ramos|palma|sgb |cinesa|pintxo|anahuac|nou 115|casa estop|chiku/],
+  ['transporte', /bicing|freenow|t mobilitat|renfe|\bave\b|\btmb\b|taxi|cabify|bolt|uber \*?trip|ballenoil|repsol|cepsa|galp|gasolin|mobilitat|parking|aparcament|t-usual|t-casual|alsa|vueling bus/],
   ['suscripciones', /spotify|netflix|google|apple\.com|icloud|hbo|disney|prime video|amazon prime|vodafone|orange|yoigo|chatgpt|openai|anthropic|youtube/],
   ['salud', /sanitas|farmacia|clinic|optica|dentist|fisio|hospital|adeslas|asisa/],
   ['ropa', /zara|pull and bear|pull&bear|c&a|primark|h&m|\bmango\b|bershka|uniqlo|decimas|stradivarius|massimo|lefties|jd sports|nike|adidas/],
-  ['casa', /ikea|leroy|bauhaus|maisons|zara home|muebles|mueble|ferreteria|bricomart/],
-  ['compras', /amazon|pccomponentes|fnac|media ?markt|el corte ingles|aliexpress|shein|loteria|loterias|miravia/],
+  ['casa', /ikea|amazon|wallapop|media markt|\bbasar\b|\bbazar\b|leroy|bauhaus|maisons|zara home|muebles|mueble|ferreteria|bricomart/],
+  ['compras', /pccomponentes|fnac|el corte ingles|aliexpress|shein|loteria|loterias|miravia/],
   ['viajes', /booking|ryanair|vueling|iberia|airbnb|hotel|hostal|camping|gotogate|kayak|edreams|easyjet|blablacar|\bouigo\b|iryo/],
   ['ocio', /cine|teatro|concierto|entradas|ticketmaster|museu|museo|tinder|bumble|steam|playstation/],
 ]
@@ -286,9 +342,9 @@ export function guessBucket(row: BankRow): { bucket?: Bucket; confidence: Confid
   if (!isBizum && !isTransfer) for (const [b, re] of DICT) if (re.test(text)) return { bucket: b, confidence: 'conocido' }
   if (isBizum || isTransfer) {
     const concept = norm(row.detail).replace(/^(enviado|recibido):?\s*/, '')
-    for (const [b, re] of HINTS) if (re.test(concept)) return { bucket: b, confidence: 'pista' }
+    for (const [b, re] of HINTS) if (re.test(concept)) return { bucket: b, confidence: 'conocido' }
     // Bizum a amigos sin pista: casi siempre es salir
-    if (isBizum) return { bucket: 'restaurantes', confidence: 'pista' }
+    if (isBizum) return { bucket: 'restaurantes', confidence: 'conocido' }
   }
   for (const [b, re] of MAYBE) if (re.test(text)) return { bucket: b, confidence: 'pista' }
   return { confidence: 'nada' }
@@ -308,7 +364,7 @@ const SYN: Record<Bucket, RegExp[]> = {
   salud: [/salud|farmac|medic/, /seguro/, /suscrip/],
   ropa: [/ropa|necesar|vestir/, /compra/],
   compras: [/compra/, /ropa|necesar/],
-  casa: [/mueble|casa|hogar/, /compra/],
+  casa: [/^casa$|mueble|hogar/, /compra/],
   viajes: [/viaj|vacac/, /restaur|social|ocio/],
   ocio: [/ocio|social|salir/, /restaur/],
   suministros: [/suministr|luz|agua|internet/],
@@ -353,8 +409,9 @@ export function classifyRows(rows: BankRow[], cats: Category[], rules: Record<st
     const imported = n <= (already.get(base) ?? 0)
     const d = norm(row.detail)
     const isIncome = row.amount > 0
-    const refund = isIncome && norm(row.concept) === 'bizum' && /^recibido/.test(d)
-    const kind: Transaction['kind'] = isIncome && !refund ? 'ingreso' : 'gasto'
+    // Un cobro de la tarjeta en positivo es una devolución del comercio
+    const refund = isIncome && ((norm(row.concept) === 'bizum' && /^recibido/.test(d)) || /^pago con tarjeta/.test(d))
+    let kind: Transaction['kind'] = isIncome && !refund ? 'ingreso' : 'gasto'
 
     let categoryId: ID | undefined
     let confidence: Confidence = 'nada'
@@ -362,6 +419,9 @@ export function classifyRows(rows: BankRow[], cats: Category[], rules: Record<st
     const rule = rules[key]
     if (rule === 'ignorar') {
       ignore = true
+      confidence = 'regla'
+    } else if (rule === 'inversion' && !isIncome) {
+      kind = 'inversion'
       confidence = 'regla'
     } else if (rule && catIds.has(rule)) {
       categoryId = rule
@@ -392,8 +452,26 @@ export function classifyRows(rows: BankRow[], cats: Category[], rules: Record<st
       alreadyImported: imported,
     }
   })
+  matchLeftovers(out, existing)
   matchDuplicates(out, existing)
   return out
+}
+
+/**
+ * El banco escribe distinto el mismo concepto según el formato (Excel, PDF, web). Los movimientos ya
+ * importados que no aparecieron por nombre se buscan por fecha e importe, uno a uno.
+ */
+function matchLeftovers(items: Classified[], existing: Transaction[]) {
+  const left = new Map<string, number>()
+  const add = (k: string, n: number) => left.set(k, (left.get(k) ?? 0) + n)
+  for (const t of existing) if (t.importHash) { const [d, a] = t.importHash.split('|'); add(`${d}|${Math.abs(Number(a)).toFixed(2)}`, 1) }
+  const key = (i: Classified) => `${i.row.date}|${Math.abs(i.row.amount).toFixed(2)}`
+  for (const i of items) if (i.alreadyImported) add(key(i), -1)
+  for (const i of items) {
+    if (i.alreadyImported || (left.get(key(i)) ?? 0) <= 0) continue
+    add(key(i), -1)
+    i.alreadyImported = i.ignore = true
+  }
 }
 
 /**

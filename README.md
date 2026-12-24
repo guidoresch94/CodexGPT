@@ -1,11 +1,10 @@
 # Mi Vida
 
-App personal de gastos: importa los extractos del banco, los clasifica y muestra en qué se va la plata, con topes por categoría y ahorros.
+App personal de gastos: dice cuánto podés gastar hoy y muestra en qué se va la plata, a partir de los extractos del banco.
 
-- **Inicio**: el mes contra el anterior, proyección, categorías y calendario de gasto.
-- **Movimientos**: buscar, filtrar, corregir (una corrección se aplica a todo el comercio), importar y exportar a Excel.
-- **Análisis**: mes a mes, pagos chicos, comercios, días de la semana y cuotas que se repiten.
-- **Metas**: topes por categoría con simulador de recortes, y ahorros con fecha.
+- **Hoy**: lo que podés gastar hoy, «¿y si gasto…?», lo que falta revisar y los topes del mes.
+- **Gastos**: los meses en columnas, el mes en mosaico y todos los movimientos.
+- **Plata**: banco más inversiones, cuánto queda en un mes normal, límite del día a día y meta.
 
 ```bash
 npm install
