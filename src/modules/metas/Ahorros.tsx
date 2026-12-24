@@ -3,14 +3,14 @@ import { useMemo, useState } from 'react'
 import { useActions } from '../../app/actions'
 import { db } from '../../db/schema'
 import type { AppData } from '../../db/hooks'
-import { fundBalance, fundEta, monthlyNeeded, savingsPlan } from '../../lib/calc'
+import { fundBalance, monthlyNeeded, savingsPlan } from '../../lib/calc'
 import { fmtDate } from '../../lib/dates'
 import { money, money0, parseAmount, pct, round2, uid } from '../../lib/format'
 import type { Fund } from '../../types'
 import { ColorPicker, EmojiPicker } from '../../components/Pickers'
 import { useToast } from '../../components/Toast'
-import { CountUp, Ring } from '../../components/Fx'
-import { Button, Card, cx, Empty, Field, Input, List, ProgressBar, SectionTitle, Sheet } from '../../components/ui'
+import { CountUp } from '../../components/Fx'
+import { Button, Card, CatIcon, cx, Empty, Field, Input, List, ProgressBar, SectionTitle, Sheet } from '../../components/ui'
 import { TxRow } from '../finanzas/Movimientos'
 
 export function Ahorros({ data }: { data: AppData }) {
@@ -43,12 +43,12 @@ export function Ahorros({ data }: { data: AppData }) {
         <>
           <SectionTitle>Plan del mes</SectionTitle>
           <List>
-            <PlanRow label="Tu presupuesto te deja libre" value={money0(plan.free)} />
+            <PlanRow label="Tus topes te dejan libre" value={money0(plan.free)} />
             <PlanRow label="Para llegar a tiempo a tus metas" value={money0(plan.needed)} />
             <div className={cx('px-4 py-3 text-[13px]', enough ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300')}>
               {enough
-                ? `Te sobran ${money0(plan.free - plan.needed)} al mes. Llegás a todo si ahorrás lo que planeaste.`
-                : `Te faltan ${money0(plan.needed - plan.free)} al mes: bajá algún presupuesto o mové la fecha de alguna meta.`}
+                ? `Te sobran ${money0(plan.free - plan.needed)} al mes. Llegás a todo si cumplís los topes.`
+                : `Te faltan ${money0(plan.needed - plan.free)} al mes: bajá algún tope o mové la fecha de alguna meta.`}
             </div>
           </List>
         </>
@@ -56,7 +56,7 @@ export function Ahorros({ data }: { data: AppData }) {
 
       <SectionTitle>Tus ahorros</SectionTitle>
       <div className="space-y-2.5">
-        {active.length === 0 && <Empty icon="🐷" text="Creá tu primer ahorro: viaje, colchón, moto…" />}
+        {active.length === 0 && <Empty icon="🐷" text="Creá tu primer ahorro: viaje, colchón, mudanza…" />}
         {active.map((f) => (
           <FundCard key={f.id} fund={f} data={data} onClick={() => setDetail(f.id)} />
         ))}
@@ -102,25 +102,13 @@ function PlanRow({ label, value }: { label: string; value: string }) {
   )
 }
 
-/** "en 14 meses (dic 2027)" */
-function etaText(months: number) {
-  const d = new Date()
-  d.setMonth(d.getMonth() + months)
-  const label = d.toLocaleDateString('es-AR', { month: 'short', year: 'numeric' })
-  return `${months} ${months === 1 ? 'mes' : 'meses'} (${label})`
-}
-
 function FundCard({ fund: f, data, onClick }: { fund: Fund; data: AppData; onClick: () => void }) {
   const b = fundBalance(f, data.transactions)
   const need = monthlyNeeded(f, b)
-  const eta = fundEta(f, b, data.transactions)
   return (
-    <Card onClick={onClick} className="relative overflow-hidden">
-      <span className="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full blur-2xl" style={{ background: `${f.color}33` }} />
+    <Card onClick={onClick} >
       <div className="relative flex items-center gap-3.5">
-        <Ring value={f.target ? b / f.target : 0} size={64} stroke={6} color={f.color}>
-          <span className="text-[26px]">{f.icon}</span>
-        </Ring>
+        <CatIcon icon={f.icon} color={f.color} size="lg" />
         <div className="min-w-0 flex-1">
           <p className="truncate text-[17px] font-semibold">{f.name}</p>
           <p className="text-[24px] font-bold leading-tight tabular-nums">
@@ -134,16 +122,11 @@ function FundCard({ fund: f, data, onClick }: { fund: Fund; data: AppData; onCli
           <ProgressBar value={b} max={f.target} color={f.color} />
           <p className="mt-1.5 text-[13px] text-slate-500">
             {need === 0
-              ? '🎉 ¡Meta lograda!'
+              ? 'Meta lograda'
               : need !== undefined
-                ? `Necesitás ${money0(need)}/mes para llegar el ${fmtDate(f.deadline!)}`
+                ? `Apartá ${money0(need)} al mes para llegar el ${fmtDate(f.deadline!)}`
                 : 'Poné una fecha para saber cuánto aportar por mes'}
           </p>
-          {eta && (
-            <p className="text-[13px] text-slate-500">
-              {eta.months ? `Al ritmo de tus aportes (${money0(eta.perMonth)}/mes) llegás en ${etaText(eta.months)}` : 'Sin aportes en los últimos 3 meses'}
-            </p>
-          )}
         </div>
       ) : null}
     </Card>

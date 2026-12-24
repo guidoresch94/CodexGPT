@@ -1,15 +1,16 @@
 import { liveQuery } from 'dexie'
 import { useSyncExternalStore } from 'react'
-import { allTables, db } from './schema'
+import { dataTables, db } from './schema'
 import { capability, inArtifact } from '../lib/platform'
-import type { Category, Fund, Goal, Habit, HabitLog, Idea, Recurring, Settings, Transaction, WeeklyReview } from '../types'
+import type { Category, Fund, Report, Settings, Transaction } from '../types'
 
 /**
  * Copia en la nube (base de datos privada del artefacto de Claude).
- * IndexedDB sigue siendo el almacén de trabajo; aquí se refleja en documentos:
- *   data/users/<id>/config      → ajustes, categorías, fijos, huchas, hábitos, objetivos, ideas, revisiones
+ * IndexedDB es el almacén de trabajo; acá se refleja en documentos:
+ *   data/users/<id>/config      → ajustes, categorías, ahorros
  *   data/users/<id>/tx-AAAA-MM  → movimientos de ese mes
- *   data/users/<id>/hl-AAAA-MM  → registros de hábitos de ese mes
+ *   data/users/<id>/informes    → análisis escritos por Claude (la app solo los lee)
+ * Cualquier otro documento se ignora y no se toca.
  */
 
 interface DocRef {
@@ -51,47 +52,26 @@ export const useSyncStatus = () =>
 
 type Bodies = Map<string, Record<string, unknown>>
 
-const byIdSort = <T extends { id: string }>(a: T[]) => [...a].sort((x, y) => x.id.localeCompare(y.id))
+const byIdSort = <T extends { id: string }>(a: T[]) => [...a].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+/** JSON con las claves ordenadas: el orden puede cambiar al ir y volver de la nube */
+const stable = (v: unknown) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x))
 
-async function localBodies(): Promise<Bodies> {
-  const [settings, categories, transactions, recurrings, funds, habits, habitLogs, goals, ideas, reviews] = await Promise.all([
-    db.settings.toArray(),
-    db.categories.toArray(),
-    db.transactions.toArray(),
-    db.recurrings.toArray(),
-    db.funds.toArray(),
-    db.habits.toArray(),
-    db.habitLogs.toArray(),
-    db.goals.toArray(),
-    db.ideas.toArray(),
-    db.reviews.toArray(),
-  ])
+function toBodies(settings: Settings[], categories: Category[], funds: Fund[], transactions: Transaction[]): Bodies {
   const out: Bodies = new Map()
-  out.set('config', {
-    v: 2,
-    settings,
-    categories: byIdSort(categories),
-    recurrings: byIdSort(recurrings),
-    funds: byIdSort(funds),
-    habits: byIdSort(habits),
-    goals: byIdSort(goals),
-    ideas: byIdSort(ideas),
-    reviews: byIdSort(reviews),
-  })
-  const group = <T extends { id: string; date: string }>(prefix: string, list: T[]) => {
-    const months = new Map<string, T[]>()
-    for (const t of list) {
-      const m = t.date.slice(0, 7)
-      months.set(m, [...(months.get(m) ?? []), t])
-    }
-    for (const [m, items] of months) out.set(`${prefix}-${m}`, { items: byIdSort(items) })
+  out.set('config', { v: 3, settings, categories: byIdSort(categories), funds: byIdSort(funds) })
+  const months = new Map<string, Transaction[]>()
+  for (const t of transactions) {
+    const m = t.date.slice(0, 7)
+    months.set(m, [...(months.get(m) ?? []), t])
   }
-  group('tx', transactions)
-  group('hl', habitLogs)
+  for (const [m, items] of months) out.set(`tx-${m}`, { items: byIdSort(items) })
   return out
 }
 
+const localBodies = async () => toBodies(await db.settings.toArray(), await db.categories.toArray(), await db.funds.toArray(), await db.transactions.toArray())
+
 let coll: Coll | null = null
+/** Lo último que sabemos que hay en la nube, por documento */
 const written = new Map<string, string>()
 
 /** Conecta con la base de datos del artefacto. Devuelve true si hay nube. */
@@ -107,53 +87,43 @@ export async function connectCloud(): Promise<boolean> {
   return true
 }
 
-/** Trae los datos de la nube a IndexedDB. Devuelve false si la nube está vacía. */
-export async function pullFromCloud(): Promise<boolean> {
-  if (!coll) return false
-  let snap: { docs: Snap[] }
+export type PullResult = 'ok' | 'vacia' | 'error'
+
+/** Trae los datos de la nube a IndexedDB. Con `onlyIfClean`, solo si acá no hay cambios sin subir. */
+export async function pullFromCloud(onlyIfClean = false): Promise<PullResult> {
+  if (!coll) return 'error'
+  let docs: Map<string, Record<string, unknown>>
   try {
-    snap = await coll.get()
+    const snap = await coll.get()
+    docs = new Map(snap.docs.filter((d) => d.exists).map((d) => [d.id, d.data() ?? {}]))
   } catch {
     setStatus('error')
-    return false
+    return 'error'
   }
-  const docs = new Map(snap.docs.filter((d) => d.exists).map((d) => [d.id, d.data() ?? {}]))
-  const config = docs.get('config') as
-    | {
-        settings?: Settings[]
-        categories?: Category[]
-        recurrings?: Recurring[]
-        funds?: Fund[]
-        habits?: Habit[]
-        goals?: Goal[]
-        ideas?: Idea[]
-        reviews?: WeeklyReview[]
-      }
-    | undefined
-  if (!config) return false
+  const config = docs.get('config') as { settings?: Settings[]; categories?: Category[]; funds?: Fund[] } | undefined
+  if (!config) return 'vacia'
   const transactions: Transaction[] = []
-  const habitLogs: HabitLog[] = []
-  for (const [id, body] of docs) {
-    if (id.startsWith('tx-')) transactions.push(...((body.items as Transaction[]) ?? []))
-    if (id.startsWith('hl-')) habitLogs.push(...((body.items as HabitLog[]) ?? []))
+  for (const [id, body] of docs) if (id.startsWith('tx-')) transactions.push(...((body.items as Transaction[]) ?? []))
+  const remote = toBodies(config.settings ?? [], config.categories ?? [], config.funds ?? [], transactions)
+  const reports = ((docs.get('informes')?.items as Report[]) ?? []).filter((r) => r?.id && r.date)
+
+  if (onlyIfClean) {
+    const local = await localBodies()
+    const dirty = pushing || local.size !== written.size || [...local].some(([id, b]) => written.get(id) !== stable(b))
+    if (dirty) return 'ok'
   }
-  await db.transaction('rw', allTables(), async () => {
-    await Promise.all(allTables().map((t) => t.clear()))
+  await db.transaction('rw', [...dataTables(), db.reports], async () => {
+    await Promise.all([...dataTables(), db.reports].map((t) => t.clear()))
     await db.settings.bulkPut(config.settings ?? [])
     await db.categories.bulkPut(config.categories ?? [])
-    await db.recurrings.bulkPut(config.recurrings ?? [])
     await db.funds.bulkPut(config.funds ?? [])
-    await db.habits.bulkPut(config.habits ?? [])
-    await db.goals.bulkPut(config.goals ?? [])
-    await db.ideas.bulkPut(config.ideas ?? [])
-    await db.reviews.bulkPut(config.reviews ?? [])
     await db.transactions.bulkPut(transactions)
-    await db.habitLogs.bulkPut(habitLogs)
+    await db.reports.bulkPut(reports)
   })
-  for (const [id, body] of await localBodies()) written.set(id, JSON.stringify(body))
-  // Documentos de meses que ya no existen localmente se limpiarán en el próximo guardado
-  for (const id of docs.keys()) if (!written.has(id)) written.set(id, '')
-  return true
+  written.clear()
+  for (const [id, body] of remote) written.set(id, stable(body))
+  for (const id of docs.keys()) if (id.startsWith('tx-') && !written.has(id)) written.set(id, '')
+  return 'ok'
 }
 
 let pushing = false
@@ -168,14 +138,15 @@ async function push() {
   pushing = true
   try {
     const bodies = await localBodies()
-    const changed = [...bodies].filter(([id, b]) => written.get(id) !== JSON.stringify(b))
+    // Sin configuración local no hay nada fiable que subir: nunca se vacía la nube
+    if (!(bodies.get('config')?.settings as unknown[])?.length) return
+    const changed = [...bodies].filter(([id, b]) => written.get(id) !== stable(b))
     const removed = [...written.keys()].filter((id) => !bodies.has(id))
     if (changed.length || removed.length) {
       setStatus('guardando')
-      // Una escritura cada vez, esperando a que termine
       for (const [id, b] of changed) {
         await coll.doc(id).set(b)
-        written.set(id, JSON.stringify(b))
+        written.set(id, stable(b))
       }
       for (const id of removed) {
         await coll.doc(id).delete()
@@ -194,18 +165,17 @@ async function push() {
   }
 }
 
-/** Sube los cambios a la nube (agrupados, 1 s después del último cambio) */
+/** Sube los cambios (agrupados) y, al volver a la app, trae lo que haya cambiado en otro lado */
 export function startAutoSave() {
   if (!coll) return
   let timer: number | undefined
   let first = true
-  liveQuery(() => Promise.all(allTables().map((t) => t.toArray()))).subscribe(() => {
-    if (first) {
-      first = false
-      void push()
-      return
-    }
+  liveQuery(() => Promise.all(dataTables().map((t) => t.toArray()))).subscribe(() => {
     window.clearTimeout(timer)
-    timer = window.setTimeout(() => void push(), 1000)
+    timer = window.setTimeout(() => void push(), first ? 0 : 1000)
+    first = false
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void pullFromCloud(true)
   })
 }

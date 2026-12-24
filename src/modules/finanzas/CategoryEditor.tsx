@@ -23,8 +23,6 @@ export function CategoryEditor({ data, initial, onSaved }: Props) {
   const [budget, setBudget] = useState(initial?.monthlyBudget ? String(initial.monthlyBudget).replace('.', ',') : '')
   const [parentId, setParentId] = useState(initial?.parentId ?? '')
   const [housing, setHousing] = useState(initial?.housing ?? false)
-  const [reduce, setReduce] = useState(initial?.reduce ?? false)
-  const [fundId, setFundId] = useState(initial?.fundId ?? '')
 
   const parents = data.categories.filter((c) => !c.parentId && !c.archived && c.id !== initial?.id && c.type === type)
   const hasChildren = editing && data.categories.some((c) => c.parentId === initial?.id)
@@ -43,8 +41,6 @@ export function CategoryEditor({ data, initial, onSaved }: Props) {
       monthlyBudget: round2(parseAmount(budget)),
       parentId: parentId || undefined,
       housing,
-      reduce,
-      fundId: type === 'ahorro' ? fundId || undefined : undefined,
       archived: prev?.archived ?? false,
       order: prev?.order ?? data.categories.length,
     }
@@ -64,9 +60,6 @@ export function CategoryEditor({ data, initial, onSaved }: Props) {
   const remove = async () => {
     if (!initial?.id || used || hasChildren) return
     await db.categories.delete(initial.id)
-    // Los hábitos enlazados a esta categoría quedan sin enlace
-    for (const h of data.habits.filter((x) => x.linkedCategoryId === initial.id))
-      await db.habits.update(h.id, { linkedCategoryId: undefined, linkMode: undefined, auto: false })
     toast({ text: 'Categoría borrada' })
     onSaved(initial.id)
   }
@@ -89,32 +82,18 @@ export function CategoryEditor({ data, initial, onSaved }: Props) {
         options={[
           { value: 'variable', label: 'Variable' },
           { value: 'fijo', label: 'Fijo' },
-          { value: 'ahorro', label: 'Ahorro' },
           { value: 'ingreso', label: 'Ingreso' },
         ]}
       />
 
       {type !== 'ingreso' && (
-        <Field label={type === 'ahorro' ? 'Aportación mensual prevista (€)' : 'Presupuesto mensual (€)'} hint="Dejalo en 0 si no querés límite.">
+        <Field label="Tope mensual (€)" hint="Dejalo vacío si no querés tope.">
           <Input inputMode="decimal" placeholder="0" value={budget} onChange={(e) => setBudget(e.target.value)} />
         </Field>
       )}
 
-      {type === 'ahorro' && (
-        <Field label="Ahorro asociado">
-          <select value={fundId} onChange={(e) => setFundId(e.target.value)} className="w-full rounded-xl bg-ios-fill px-3 py-2.5 text-sm">
-            <option value="">Ninguna</option>
-            {data.funds.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.icon} {f.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-      )}
-
       {!hasChildren && parents.length > 0 && (
-        <Field label="Subcategoría de" hint="Las subcategorías suman en el presupuesto de su categoría padre.">
+        <Field label="Subcategoría de" hint="Las subcategorías suman en su categoría principal.">
           <select value={parentId} onChange={(e) => setParentId(e.target.value)} className="w-full rounded-xl bg-ios-fill px-3 py-2.5 text-sm">
             <option value="">— Es una categoría principal —</option>
             {parents.map((p) => (
@@ -136,7 +115,6 @@ export function CategoryEditor({ data, initial, onSaved }: Props) {
       {(type === 'variable' || type === 'fijo') && (
         <div className="divide-y divide-slate-100 dark:divide-white/5">
           <Toggle checked={housing} onChange={setHousing} label="Es gasto de vivienda" hint="Para el % del sueldo en vivienda." />
-          <Toggle checked={reduce} onChange={setReduce} label="Hábito a reducir" hint="Se muestra aparte, con el objetivo de llegar a 0." />
         </div>
       )}
 

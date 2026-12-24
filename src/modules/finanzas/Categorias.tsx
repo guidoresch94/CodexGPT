@@ -11,7 +11,6 @@ import { CategoryEditor } from './CategoryEditor'
 const GROUPS: { type: CategoryType; label: string }[] = [
   { type: 'fijo', label: 'Gastos fijos' },
   { type: 'variable', label: 'Gastos variables' },
-  { type: 'ahorro', label: 'Ahorro' },
   { type: 'ingreso', label: 'Ingresos' },
 ]
 
@@ -40,20 +39,19 @@ export function Categorias({ data }: { data: AppData }) {
         <button onClick={() => setEdit(c)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
           <CatIcon icon={c.icon} color={c.color} size={child ? 'sm' : 'md'} />
           <div className="min-w-0">
-            <p className="truncate text-sm">{c.name}</p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              {c.monthlyBudget > 0 ? `${money0(c.monthlyBudget)}/mes` : 'Sin límite'}
+            <p className="truncate text-[17px]">{c.name}</p>
+            <p className="text-[13px] text-slate-500 dark:text-slate-400">
+              {c.monthlyBudget > 0 ? `${money0(c.monthlyBudget)}/mes de tope` : 'Sin tope'}
               {c.housing ? ' · vivienda' : ''}
-              {c.reduce ? ' · a reducir' : ''}
             </p>
           </div>
         </button>
         {!c.archived && (
           <div className="flex text-slate-400">
-            <button onClick={() => move(c, -1)} className="p-1.5" aria-label="Subir">
+            <button onClick={() => move(c, -1)} className="p-3" aria-label="Subir">
               <ArrowUp size={15} />
             </button>
-            <button onClick={() => move(c, 1)} className="p-1.5" aria-label="Bajar">
+            <button onClick={() => move(c, 1)} className="p-3" aria-label="Bajar">
               <ArrowDown size={15} />
             </button>
           </div>
@@ -64,19 +62,19 @@ export function Categorias({ data }: { data: AppData }) {
   )
 
   return (
-    <div>
-      <button onClick={() => go('presupuesto')} className="flex items-center gap-1 pt-2 text-sm text-slate-500">
-        <ArrowLeft size={16} /> Presupuesto
+    <div className="mx-auto max-w-2xl">
+      <button onClick={() => go('metas')} className="flex min-h-11 items-center gap-1 text-[17px] text-accent">
+        <ArrowLeft size={20} /> Metas
       </button>
       <PageHeader title="Categorías" right={<Button className="flex items-center gap-1 py-2" onClick={() => setEdit({})}><Plus size={16} /> Nueva</Button>} />
-      <p className="px-1 text-xs text-slate-500 dark:text-slate-400">Tocá una categoría para cambiar nombre, icono, color, presupuesto o convertirla en subcategoría.</p>
+      <p className="px-1 text-xs text-slate-500 dark:text-slate-400">Tocá una categoría para cambiar nombre, icono, color, tope o convertirla en subcategoría.</p>
 
       {GROUPS.map((g) => {
         const roots = active.filter((c) => c.type === g.type && !c.parentId)
         if (!roots.length) return null
         return (
           <div key={g.type}>
-            <SectionTitle action={<button className="text-[13px] text-accent" onClick={() => setEdit({ type: g.type })}>+ Añadir</button>}>
+            <SectionTitle action={<button className="text-[13px] text-accent" onClick={() => setEdit({ type: g.type })}>Agregar</button>}>
               {g.label}
             </SectionTitle>
             <Card className="py-1">{roots.map((c) => item(c))}</Card>

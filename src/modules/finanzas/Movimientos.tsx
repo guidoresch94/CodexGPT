@@ -3,178 +3,155 @@ import { useMemo, useState } from 'react'
 import { useActions } from '../../app/actions'
 import { go } from '../../app/router'
 import type { AppData } from '../../db/hooks'
-import { GastosTabs } from './GastosTabs'
 import { download, transactionsXlsx } from '../../db/backup'
-import { isBudgetExpense, monthTxs, net, rootId } from '../../lib/calc'
-import { CountUp } from '../../components/Fx'
-import { fmtDayLong, monthKey, monthRange, today } from '../../lib/dates'
-import { money } from '../../lib/format'
+import { inMonth, isSpend, net, rootId, sum } from '../../lib/calc'
+import { fmtDayLong, monthKey } from '../../lib/dates'
+import { money, money0 } from '../../lib/format'
 import type { Transaction } from '../../types'
-import { prettyMerchant } from '../../lib/importer'
-import { CatIcon, cx, Empty, MonthSwitcher, PageHeader } from '../../components/ui'
+import { merchantKeyOf, merchantLabel } from '../../lib/importer'
+import { CatIcon, cx, Empty, List, MonthSwitcher, PageHeader } from '../../components/ui'
 
 type KindFilter = 'todo' | 'gasto' | 'ingreso' | 'transferencia'
+type Sort = 'fecha' | 'importe'
+const KINDS: { v: KindFilter; l: string }[] = [
+  { v: 'todo', l: 'Todo' },
+  { v: 'gasto', l: 'Gastos' },
+  { v: 'ingreso', l: 'Ingresos' },
+  { v: 'transferencia', l: 'Ahorros' },
+]
+const plain = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
 
+/** Sin filtro o buscando dentro del mes; con un comercio o categoría elegidos se ve toda la historia */
 export function Movimientos({ data, filter }: { data: AppData; filter?: string }) {
   const { openTx } = useActions()
-  const [month, setMonthRaw] = useState(monthKey(today()))
-  const setMonth = (m: string) => {
-    setMonthRaw(m)
-    setDay(null)
-  }
+  const [month, setMonth] = useState(monthKey(data.until))
   const [q, setQ] = useState('')
   const [kind, setKind] = useState<KindFilter>('todo')
-  const [day, setDay] = useState<string | null>(null)
+  const [sort, setSort] = useState<Sort>('fecha')
   const { catMap, fundMap } = data
-  const filterCat = filter ? catMap.get(filter) : undefined
-  const onlyUnclassified = filter === 'sin-clasificar'
+
+  const merchant = filter?.startsWith('m:') ? filter.slice(2) : undefined
+  const unclassified = filter === 'sin-clasificar'
+  const cat = filter && !merchant && !unclassified ? catMap.get(filter) : undefined
+  const query = plain(q.trim())
+  const allTime = !!(merchant || unclassified || cat || query)
 
   const list = useMemo(() => {
-    const query = q.trim().toLowerCase()
-    const base = onlyUnclassified ? data.transactions.filter((t) => t.kind === 'gasto' && !t.categoryId) : monthTxs(data.transactions, month)
+    const base = allTime ? data.transactions : inMonth(data.transactions, month)
     return base.filter((t) => {
       if (kind !== 'todo' && t.kind !== kind) return false
-      if (day && t.date !== day) return false
-      if (filter && !onlyUnclassified && t.categoryId !== filter && rootId(t.categoryId, catMap) !== filter) return false
-      if (query) {
-        const hay = `${t.note ?? ''} ${t.merchant ?? ''} ${catMap.get(t.categoryId ?? '')?.name ?? ''} ${t.amount}`.toLowerCase()
-        if (!hay.includes(query)) return false
-      }
+      if (merchant && merchantKeyOf(t) !== merchant) return false
+      if (unclassified && !(t.kind === 'gasto' && !t.categoryId)) return false
+      if (cat && t.categoryId !== cat.id && rootId(t.categoryId, catMap) !== cat.id) return false
+      if (query && !plain(`${t.note ?? ''} ${t.merchant ?? ''} ${catMap.get(t.categoryId ?? '')?.name ?? ''} ${t.amount} ${String(t.amount).replace('.', ',')}`).includes(query)) return false
       return true
     })
-  }, [data.transactions, month, q, kind, filter, catMap, onlyUnclassified, day])
-  const bars = useMemo(() => {
-    const { days } = monthRange(month)
-    const per = Array.from({ length: days }, (_, i) => ({ d: `${month}-${String(i + 1).padStart(2, '0')}`, v: 0 }))
-    for (const t of monthTxs(data.transactions, month)) if (isBudgetExpense(t)) per[Number(t.date.slice(8, 10)) - 1].v += Math.max(0, net(t))
-    return per
-  }, [data.transactions, month])
-  const maxBar = Math.max(1, ...bars.map((b) => b.v))
-  const unclassifiedCount = useMemo(() => data.transactions.filter((t) => t.kind === 'gasto' && !t.categoryId).length, [data.transactions])
+  }, [data.transactions, allTime, month, kind, merchant, unclassified, cat, query, catMap])
 
+  const pending = useMemo(() => data.transactions.filter((t) => t.kind === 'gasto' && !t.categoryId).length, [data.transactions])
   const groups = useMemo(() => {
+    if (sort === 'importe') return [['', [...list].sort((a, b) => Math.abs(net(b)) - Math.abs(net(a)))]] as [string, Transaction[]][]
     const g = new Map<string, Transaction[]>()
     for (const t of list) g.set(t.date, [...(g.get(t.date) ?? []), t])
-    return [...g.entries()].sort((a, b) => b[0].localeCompare(a[0]))
-  }, [list])
+    return [...g].sort((a, b) => b[0].localeCompare(a[0]))
+  }, [list, sort])
 
-  const totalOut = list.filter((t) => t.kind === 'gasto').reduce((s, t) => s + net(t), 0)
-  const totalIn = list.filter((t) => t.kind === 'ingreso').reduce((s, t) => s + t.amount, 0)
+  const totalOut = sum(list.filter(isSpend), net)
+  const fromFunds = sum(list.filter((t) => t.kind === 'gasto' && t.fundId), net)
+  const totalIn = sum(list.filter((t) => t.kind === 'ingreso'), (t) => t.amount)
+  const label = merchant ? merchantLabel(list[0] ?? data.transactions[0]) : cat ? `${cat.icon} ${cat.name}` : unclassified ? 'Sin clasificar' : ''
 
   const exportXlsx = () =>
-    download(`movimientos-${month}.xlsx`, transactionsXlsx(list, catMap, (id) => fundMap.get(id ?? '')?.name ?? ''), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    download(`movimientos-${allTime ? 'filtro' : month}.xlsx`, transactionsXlsx(list, catMap, (id) => fundMap.get(id ?? '')?.name ?? ''), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
+  const round = 'press grid h-11 w-11 place-items-center rounded-full bg-ios-card text-accent'
+  const chip = (on: boolean) => cx('press min-h-11 shrink-0 rounded-full px-4 text-[15px] font-medium', on ? 'bg-accent text-white dark:text-black' : 'bg-ios-card')
   return (
-    <div>
+    <div className="mx-auto max-w-2xl">
       <PageHeader
-        title="Gastos"
+        title="Movimientos"
         right={
-          <div className="mb-1.5 flex gap-2">
-            <button onClick={exportXlsx} className="grid h-9 w-9 place-items-center rounded-full bg-ios-card text-accent" aria-label="Exportar a Excel" title="Exportar a Excel">
-              <Download size={18} />
+          <div className="flex gap-2">
+            <button onClick={() => go('asistente')} className={round} aria-label="Cargar con IA" title="Cargar con IA">
+              <Sparkles size={20} />
             </button>
-            <button onClick={() => go('asistente')} className="grid h-9 w-9 place-items-center rounded-full bg-violet-500 text-white" aria-label="Cargar con IA" title="Cargar con IA">
-              <Sparkles size={17} />
-            </button>
-            <button onClick={() => go('importar')} className="flex h-9 items-center gap-1.5 rounded-full bg-accent px-3.5 text-[15px] font-semibold text-white" aria-label="Importar extracto">
-              <Upload size={16} /> Importar
+            <button onClick={() => go('importar')} className={round} aria-label="Importar extracto" title="Importar extracto">
+              <Upload size={20} />
             </button>
           </div>
         }
       />
-      <GastosTabs value="movimientos" />
-      {!onlyUnclassified && <MonthSwitcher value={month} onChange={setMonth} />}
 
-      <div className="mt-3 flex items-center gap-2 rounded-[12px] bg-ios-fill px-3">
-        <Search size={16} className="text-slate-400" />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar comercio, nota o importe" className="w-full bg-transparent py-2.5 text-[15px] outline-none" />
-      </div>
+      <label className="flex min-h-11 items-center gap-2 rounded-[12px] bg-ios-card px-3 ring-accent focus-within:ring-2">
+        <Search size={18} className="shrink-0 text-slate-500" />
+        <input id="buscar" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Comercio, nota o importe" className="w-full bg-transparent py-2.5 text-[17px] outline-none placeholder:text-slate-500" />
+        {q && (
+          <button onClick={() => setQ('')} aria-label="Borrar búsqueda" className="-mr-2 grid h-11 w-11 shrink-0 place-items-center text-slate-500">
+            <X size={18} />
+          </button>
+        )}
+      </label>
 
-      <div className="mt-3 flex flex-wrap gap-2">
-        {(['todo', 'gasto', 'ingreso', 'transferencia'] as KindFilter[]).map((k) => (
-          <button
-            key={k}
-            onClick={() => setKind(k)}
-            className={cx('rounded-full px-3 py-1 text-xs capitalize', kind === k ? 'bg-accent text-white' : 'bg-ios-fill text-slate-700 dark:text-slate-300')}
-          >
-            {k === 'transferencia' ? 'Ahorros' : k === 'todo' ? 'Todo' : k + 's'}
+      <div className="no-bar -mx-4 mt-3 flex gap-2 overflow-x-auto px-4">
+        {label && (
+          <button onClick={() => go('movimientos')} className={cx(chip(true), 'flex items-center gap-1.5')}>
+            {label} <X size={16} aria-label="Quitar filtro" />
+          </button>
+        )}
+        {pending > 0 && !unclassified && (
+          <button onClick={() => go('movimientos', 'sin-clasificar')} className="press min-h-11 shrink-0 rounded-full bg-amber-500/20 px-4 text-[15px] font-medium">
+            {pending} sin clasificar
+          </button>
+        )}
+        {KINDS.map((k) => (
+          <button key={k.v} onClick={() => setKind(k.v)} className={chip(kind === k.v && !label)}>
+            {k.l}
           </button>
         ))}
-        {unclassifiedCount > 0 && !onlyUnclassified && (
-          <button onClick={() => go('movimientos', 'sin-clasificar')} className="rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-700 dark:text-amber-300">
-            🏷️ Sin clasificar ({unclassifiedCount})
-          </button>
-        )}
-        {onlyUnclassified && (
-          <button onClick={() => go('movimientos')} className="flex items-center gap-1 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-700 dark:text-amber-300">
-            🏷️ Sin clasificar <X size={12} />
-          </button>
-        )}
-        {filterCat && (
-          <button onClick={() => go('movimientos')} className="flex items-center gap-1 rounded-full bg-sky-500/15 px-3 py-1 text-xs text-sky-700 dark:text-sky-300">
-            {filterCat.icon} {filterCat.name} <X size={12} />
-          </button>
-        )}
+        <button onClick={() => setSort(sort === 'fecha' ? 'importe' : 'fecha')} className={chip(sort === 'importe')}>
+          Más caros primero
+        </button>
+        <button onClick={exportXlsx} className={cx(chip(false), 'flex items-center gap-1.5')}>
+          <Download size={16} /> Excel
+        </button>
       </div>
 
-      <div className="mt-3 rounded-[22px] bg-ios-card p-4">
-        <div className="flex items-end justify-between">
-          <div>
-            <p className="text-[13px] text-slate-500">{day ? `El ${Number(day.slice(8, 10))}` : 'Gastaste'}</p>
-            <p className="text-[28px] font-bold leading-none tabular-nums">
-              <CountUp value={totalOut} format={money} />
-            </p>
-          </div>
-          <div className="text-right">
-            <p className="text-[13px] text-slate-500">Entró</p>
-            <p className="text-[17px] font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">{money(totalIn)}</p>
-          </div>
+      <div className="mt-4 flex items-end justify-between gap-3 px-1">
+        <div>
+          {allTime ? <p className="py-2.5 text-[17px] font-semibold">Todas las fechas</p> : <MonthSwitcher value={month} min={monthKey(data.since)} max={monthKey(data.until)} onChange={setMonth} />}
+          <p className="text-[13px] text-slate-500">
+            {list.length} {list.length === 1 ? 'movimiento' : 'movimientos'}
+          </p>
         </div>
-        {!onlyUnclassified && (
-          <div className="mt-3 flex h-14 items-end gap-[2px]">
-            {bars.map((b) => (
-              <button
-                key={b.d}
-                onClick={() => setDay(day === b.d ? null : b.d)}
-                className={cx('flex-1 rounded-t-[3px] transition-all duration-300', day === b.d ? 'bg-accent' : day ? 'bg-slate-300 dark:bg-slate-700' : 'bg-accent/60')}
-                style={{ height: `${Math.max(4, (b.v / maxBar) * 100)}%` }}
-                aria-label={`Día ${Number(b.d.slice(8, 10))}: ${money(b.v)}`}
-              />
-            ))}
-          </div>
-        )}
-        <p className="mt-2 flex items-center justify-between text-[12px] text-slate-500">
-          <span>{list.length} movimientos</span>
-          {day ? (
-            <button onClick={() => setDay(null)} className="font-semibold text-accent">
-              Ver todo el mes ✕
-            </button>
-          ) : (
-            <span>Tocá una barra para ver ese día</span>
-          )}
-        </p>
+        <div className="text-right">
+          <p className="text-[28px] font-bold leading-tight tabular-nums">{money(kind === 'ingreso' ? totalIn : totalOut)}</p>
+          <p className="text-[13px] text-slate-500">{kind === 'ingreso' ? 'entraron' : totalIn > 0 ? `gastados, entraron ${money(totalIn)}` : 'gastados'}</p>
+          {fromFunds > 0 && <p className="text-[13px] text-slate-500">+ {money0(fromFunds)} con ahorros</p>}
+        </div>
       </div>
 
-      {groups.length === 0 ? (
-        <Empty icon="🧾" text="No hay movimientos con estos filtros.">
-          <button onClick={() => openTx()} className="mt-2 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950">
-            Añadir uno
-          </button>
-        </Empty>
+      {list.length === 0 ? (
+        <Empty icon="🧾" text="No hay movimientos con estos filtros." />
       ) : (
         groups.map(([date, txs]) => {
-          const dayOut = txs.filter((t) => t.kind === 'gasto' && !t.fundId).reduce((s, t) => s + net(t), 0)
+          const out = sum(txs.filter(isSpend), net)
           return (
-            <section key={date} className="mt-4">
-              <div className="mb-1 flex justify-between px-1 text-xs text-slate-500 dark:text-slate-400">
-                <span className="first-letter:uppercase">{fmtDayLong(date)}</span>
-                {dayOut > 0 && <span className="tabular-nums">−{money(dayOut)}</span>}
-              </div>
-              <div className="divide-y divide-slate-100 overflow-hidden rounded-[22px] bg-ios-card dark:divide-white/5">
+            <section key={date || 'todo'} className="mt-4">
+              {date && (
+                <div className="mb-1.5 flex justify-between px-1 text-[13px] text-slate-500">
+                  <span className="first-letter:uppercase">{fmtDayLong(date)}</span>
+                  {txs.length > 1 && out > 0 && <span className="tabular-nums">{money(out)}</span>}
+                </div>
+              )}
+              <List>
                 {txs.map((t) => (
                   <TxRow key={t.id} t={t} data={data} onClick={() => openTx(t)} />
                 ))}
-              </div>
+              </List>
             </section>
           )
         })
@@ -191,7 +168,7 @@ export function TxRow({ t, data, onClick }: { t: Transaction; data: AppData; onC
   const tone = t.kind === 'ingreso' || t.refund ? 'text-emerald-600 dark:text-emerald-400' : t.kind === 'transferencia' ? 'text-sky-600 dark:text-sky-400' : ''
   const icon = t.kind === 'transferencia' ? (f?.icon ?? '🐷') : (c?.icon ?? '❓')
   const color = t.kind === 'transferencia' ? (f?.color ?? '#60a5fa') : (c?.color ?? '#94a3b8')
-  const title = t.note || prettyMerchant(t.merchant) || (t.kind === 'transferencia' ? f?.name : c?.name) || 'Sin categoría'
+  const title = t.note || merchantLabel(t) || (t.kind === 'transferencia' ? f?.name : c?.name) || 'Sin categoría'
   const sub = [
     t.kind === 'transferencia' ? `A ${f?.name ?? 'ahorros'}` : parent ? `${parent.name} › ${c?.name}` : (c?.name ?? 'Sin clasificar'),
     t.refund ? 'te devolvieron' : undefined,
@@ -201,19 +178,19 @@ export function TxRow({ t, data, onClick }: { t: Transaction; data: AppData; onC
     .filter(Boolean)
     .join(' · ')
   return (
-    <button onClick={onClick} className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-50 dark:active:bg-white/5">
-      <CatIcon icon={icon} color={color} size="sm" />
+    <button onClick={onClick} className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-ios-fill">
+      <CatIcon icon={icon} color={color} />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[15px]">{title}</p>
-        <p className={cx('truncate text-[12px]', c || t.kind !== 'gasto' ? 'text-slate-500' : 'font-medium text-amber-600')}>{sub}</p>
+        <p className="truncate text-[17px]">{title}</p>
+        <p className={cx('truncate text-[13px]', c || t.kind !== 'gasto' ? 'text-slate-500' : 'font-medium text-amber-700 dark:text-amber-400')}>{sub}</p>
       </div>
       <div className="text-right">
-        <p className={cx('text-[15px] font-semibold tabular-nums', tone)}>
+        <p className={cx('text-[17px] font-semibold tabular-nums', tone)}>
           {sign}
           {money(Math.abs(net(t)))}
         </p>
         {t.shared && (
-          <p className="flex items-center justify-end gap-1 text-[10px] text-slate-500">
+          <p className="flex items-center justify-end gap-1 text-[13px] text-slate-500">
             <Users size={10} /> de {money(t.shared.total)}
           </p>
         )}

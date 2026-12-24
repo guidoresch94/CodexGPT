@@ -3,12 +3,9 @@ import { useMemo, useState } from 'react'
 import { db } from '../../db/schema'
 import type { AppData } from '../../db/hooks'
 import { usageRank } from '../../lib/calc'
-import { habitsForCategory, linkModeOf } from '../../lib/habits'
-import { merchantKey } from '../../lib/importer'
-import { XP } from '../../lib/game'
+import { merchantKeyOf, merchantLabel } from '../../lib/importer'
 import type { TxDraft } from '../../app/actions'
-import { go } from '../../app/router'
-import { toISO, today } from '../../lib/dates'
+import { fmtDayLong, toISO, today } from '../../lib/dates'
 import { money, parseAmount, round2, uid } from '../../lib/format'
 import type { Transaction, TxKind } from '../../types'
 import { applyKey, NumPad } from '../../components/NumPad'
@@ -37,10 +34,12 @@ export function TxForm({ data, initial, onClose }: Props) {
   const [shared, setShared] = useState(!!initial?.shared)
   const [myShare, setMyShare] = useState(fmtInput(initial?.shared?.myShare))
   const [more, setMore] = useState(editing && !!(initial?.note || initial?.shared || initial?.fundId || initial?.paymentMethod))
+  const [refund, setRefund] = useState(!!initial?.refund)
   const [newCat, setNewCat] = useState(false)
+  const [pad, setPad] = useState(!editing)
 
   const value = parseAmount(amount)
-  const usage = useMemo(() => usageRank(data.transactions), [data.transactions])
+  const usage = useMemo(() => usageRank(data.transactions, data.until), [data.transactions, data.until])
 
   const options = useMemo(() => {
     const want = kind === 'ingreso' ? ['ingreso'] : ['fijo', 'variable']
@@ -56,7 +55,7 @@ export function TxForm({ data, initial, onClose }: Props) {
     const seen = new Set<string>()
     const out: Transaction[] = []
     for (const t of data.transactions) {
-      if (t.kind !== 'gasto' || t.recurringId || !t.note || !t.categoryId || t.fundId) continue
+      if (t.kind !== 'gasto' || t.merchant || !t.note || !t.categoryId || t.fundId) continue
       const k = `${t.categoryId}|${t.note.toLowerCase()}`
       if (seen.has(k)) continue
       seen.add(k)
@@ -81,40 +80,13 @@ export function TxForm({ data, initial, onClose }: Props) {
 
   const canSave = value > 0 && (kind === 'transferencia' ? !!fundId : !!categoryId)
 
-  // ── Unión con hábitos: un gasto en una categoría enlazada cuenta (o rompe) el hábito ──
-  const linked = useMemo(
-    () => (kind === 'gasto' && !fundId ? habitsForCategory(categoryId, data.habits, data.catMap) : []),
-    [kind, fundId, categoryId, data.habits, data.catMap],
-  )
-  const countable = linked.filter((h) => linkModeOf(h) === 'suma' && !h.auto)
-  const breaking = linked.filter((h) => linkModeOf(h) === 'rompe')
-  const alreadyLinked = useMemo(
-    () => new Set(data.habitLogs.filter((l) => (initial?.id && l.txId === initial.id) || l.id === initial?.linkLogId).map((l) => l.habitId)),
-    [data.habitLogs, initial],
-  )
-  const [skipHabits, setSkipHabits] = useState<Set<string>>(new Set())
-  const toggleHabit = (id: string) =>
-    setSkipHabits((s) => {
-      const n = new Set(s)
-      if (n.has(id)) n.delete(id)
-      else n.add(id)
-      return n
-    })
-
-  /** Crea, mueve o borra los registros de hábito que acompañan a este gasto */
-  const syncHabitLogs = async (tx: Transaction) => {
-    if (initial?.linkLogId) await db.habitLogs.update(initial.linkLogId, { txId: tx.id })
-    const mine = data.habitLogs.filter((l) => l.txId === tx.id)
-    for (const l of mine) {
-      const still = countable.some((h) => h.id === l.habitId) && !skipHabits.has(l.habitId)
-      if (!still) await db.habitLogs.delete(l.id)
-      else if (l.date !== tx.date) await db.habitLogs.update(l.id, { date: tx.date })
-    }
-    for (const h of countable) {
-      if (skipHabits.has(h.id) || mine.some((l) => l.habitId === h.id) || alreadyLinked.has(h.id)) continue
-      await db.habitLogs.put({ id: uid(), habitId: h.id, date: tx.date, value: 1, txId: tx.id })
-    }
-  }
+  // Los demás movimientos del mismo comercio que siguen en la categoría vieja
+  const siblings = useMemo(() => {
+    if (!editing || !initial?.merchant || categoryId === initial.categoryId || !categoryId) return []
+    const key = merchantKeyOf(initial as Transaction)
+    return data.transactions.filter((t) => t.id !== initial.id && t.merchant && t.categoryId === initial.categoryId && merchantKeyOf(t) === key)
+  }, [editing, initial, categoryId, data.transactions])
+  const [applyAll, setApplyAll] = useState(true)
 
   const save = async () => {
     if (!canSave) return
@@ -125,51 +97,47 @@ export function TxForm({ data, initial, onClose }: Props) {
       date,
       amount: round2(value),
       kind,
-      categoryId: kind === 'transferencia' ? data.categories.find((c) => c.fundId === fundId)?.id : categoryId,
+      categoryId: kind === 'transferencia' ? undefined : categoryId,
       fundId: kind === 'ingreso' ? undefined : fundId,
       note: note.trim() || undefined,
       paymentMethod: method || undefined,
-      shared: kind === 'gasto' && shared && share >= 0 && share < value ? { total: round2(value), myShare: round2(share) } : undefined,
-      recurringId: initial?.recurringId,
+      shared: kind === 'gasto' && !refund && shared && share >= 0 && share < value ? { total: round2(value), myShare: round2(share) } : undefined,
+      merchant: initial?.merchant,
+      importHash: initial?.importHash,
+      refund: (kind === 'gasto' && refund) || undefined,
     }
-    await db.transactions.put({ ...tx, merchant: initial?.merchant, importHash: initial?.importHash, refund: initial?.refund })
-    await syncHabitLogs(tx)
+    await db.transactions.put(tx)
     onClose()
-    // Movimiento del banco recategorizado: aprendo el comercio y lo aplico a los parecidos sin clasificar
-    if (editing && initial?.merchant && tx.categoryId && tx.categoryId !== initial.categoryId) {
-      const [concept, ...rest] = initial.merchant.split(' · ')
-      const key = merchantKey({ concept, detail: rest.join(' · '), date: tx.date, amount: tx.amount })
-      const similar = data.transactions.filter((t) => t.id !== tx.id && t.merchant && !t.categoryId && merchantKeyOf(t) === key)
-      await db.transactions.bulkPut(similar.map((t) => ({ ...t, categoryId: tx.categoryId })))
-      await db.settings.update('main', { merchantRules: { ...(data.settings.merchantRules ?? {}), [key]: tx.categoryId! } })
-      toast({ text: similar.length ? `Aprendido · apliqué a ${similar.length} parecidos · +${XP.teach} pts` : `Aprendido: la próxima vez lo clasifico solo · +${XP.teach} pts` })
+    if (editing) {
+      if (!tx.merchant || !tx.categoryId || tx.categoryId === initial?.categoryId) return
+      // Cambió la categoría de un comercio: se recuerda y, si querés, se corrigen los anteriores
+      const key = merchantKeyOf(tx)
+      const others = applyAll ? siblings : []
+      const oldRules = data.settings.merchantRules ?? {}
+      await db.transactions.bulkPut(others.map((t) => ({ ...t, categoryId: tx.categoryId })))
+      await db.settings.update('main', { merchantRules: { ...oldRules, [key]: tx.categoryId } })
+      toast({
+        text: others.length ? `Cambiado en ${others.length + 1} movimientos. Lo recuerdo para el próximo extracto` : 'Cambiado. Lo recuerdo para el próximo extracto',
+        action: {
+          label: 'Deshacer',
+          run: async () => {
+            await db.transactions.bulkPut([initial as Transaction, ...others])
+            await db.settings.update('main', { merchantRules: oldRules })
+          },
+        },
+      })
       return
     }
-    if (!editing) {
-      const label = kind === 'gasto' ? 'Gasto' : kind === 'ingreso' ? 'Ingreso' : 'Ahorro'
-      const counted = countable.filter((h) => !skipHabits.has(h.id) && !alreadyLinked.has(h.id))
-      const extra = counted.length ? ` · ${counted.map((h) => h.icon).join(' ')} +1` : ''
-      toast({ text: `${label} de ${money(tx.amount)} guardado${extra} · +${XP.manualTx} pts`, action: { label: 'Deshacer', run: () => deleteTx(tx.id) } })
-    }
+    const label = kind === 'gasto' ? 'Gasto' : kind === 'ingreso' ? 'Ingreso' : 'Ahorro'
+    toast({ text: `${label} de ${money(tx.amount)} guardado`, action: { label: 'Deshacer', run: () => db.transactions.delete(tx.id) } })
   }
 
   const remove = async () => {
     if (!initial?.id) return
     const old = await db.transactions.get(initial.id)
-    const oldLogs = data.habitLogs.filter((l) => l.txId === initial.id)
-    await deleteTx(initial.id)
+    await db.transactions.delete(initial.id)
     onClose()
-    if (old)
-      toast({
-        text: 'Movimiento borrado',
-        action: {
-          label: 'Deshacer',
-          run: async () => {
-            await db.transactions.put(old)
-            await db.habitLogs.bulkPut(oldLogs)
-          },
-        },
-      })
+    if (old) toast({ text: 'Movimiento borrado', action: { label: 'Deshacer', run: () => db.transactions.put(old) } })
   }
 
   const yesterday = toISO(new Date(Date.now() - 864e5))
@@ -186,23 +154,12 @@ export function TxForm({ data, initial, onClose }: Props) {
         ]}
       />
 
-      {!editing && (
-        <button
-          type="button"
-          onClick={() => {
-            onClose()
-            go('asistente')
-          }}
-          className="-mt-1 flex items-center justify-center gap-1.5 text-[13px] font-medium text-violet-500"
-        >
-          ✨ ¿Varios gastos o una foto del ticket? Contáselos a la IA
-        </button>
-      )}
       <div className="text-center">
-        <div className={cx('text-5xl font-bold tabular-nums tracking-tight', value ? 'text-slate-900 dark:text-white' : 'text-slate-300 dark:text-slate-600')}>
+        <button type="button" onClick={() => setPad(!pad)} aria-label="Editar importe" className={cx('text-5xl font-bold tabular-nums tracking-tight', value ? '' : 'text-slate-400')}>
           € {amount || '0'}
-        </div>
-        {initial?.merchant && <div className="mt-1 truncate text-[13px] text-slate-500">🏦 {initial.merchant}</div>}
+        </button>
+        {initial?.merchant && <div className="mt-1 text-[17px] font-medium">{merchantLabel(initial as Transaction)}</div>}
+        {editing && <div className="text-[13px] text-slate-500 first-letter:uppercase">{fmtDayLong(date)}</div>}
         {shared && kind === 'gasto' && value > 0 && (
           <div className="mt-1 text-xs text-emerald-600 dark:text-emerald-400">Mi parte: {money(parseAmount(myShare))}</div>
         )}
@@ -268,7 +225,7 @@ export function TxForm({ data, initial, onClose }: Props) {
           </div>
         )}
 
-        <button type="button" onClick={() => setMore(!more)} className="mt-3 w-full py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+        <button type="button" onClick={() => setMore(!more)} className="mt-3 w-full py-1 min-h-11 text-[15px] font-medium text-accent">
           {more ? 'Menos opciones' : 'Fecha, nota, método, compartido…'}
         </button>
 
@@ -295,6 +252,7 @@ export function TxForm({ data, initial, onClose }: Props) {
             </div>
             {kind === 'gasto' && (
               <>
+                <Toggle checked={refund} onChange={setRefund} label="Me lo devolvieron" hint="Es plata que entró: resta del gasto de esta categoría." />
                 <Toggle checked={shared} onChange={setShared} label="Gasto compartido" hint="Pagaste vos y te devuelven (Bizum). Solo cuenta tu parte." />
                 {shared && (
                   <div className="flex items-center gap-2">
@@ -307,9 +265,9 @@ export function TxForm({ data, initial, onClose }: Props) {
                   </div>
                 )}
                 <label className="block text-sm">
-                  <span className="mb-1 block text-xs text-slate-500 dark:text-slate-400">Pagar con tus ahorros (no cuenta en el presupuesto del mes)</span>
+                  <span className="mb-1 block text-xs text-slate-500 dark:text-slate-400">Pagado con tus ahorros (no cuenta en los topes del mes)</span>
                   <select value={fundId ?? ''} onChange={(e) => setFundId(e.target.value || undefined)} className="w-full rounded-xl bg-ios-fill px-3 py-2 text-sm">
-                    <option value="">No, del presupuesto mensual</option>
+                    <option value="">No, del mes</option>
                     {funds.map((f) => (
                       <option key={f.id} value={f.id}>
                         {f.icon} {f.name}
@@ -323,30 +281,13 @@ export function TxForm({ data, initial, onClose }: Props) {
         )}
       </div>
 
-      {(countable.length > 0 || breaking.length > 0) && (
-        <div className="flex flex-wrap items-center gap-2 text-[13px]">
-          {countable.map((h) => {
-            const on = !skipHabits.has(h.id)
-            return (
-              <button
-                key={h.id}
-                type="button"
-                onClick={() => toggleHabit(h.id)}
-                className={cx('flex items-center gap-1.5 rounded-full px-3 py-1.5 transition', on ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-ios-fill text-slate-500 line-through')}
-              >
-                {h.icon} {alreadyLinked.has(h.id) ? `Ya cuenta para ${h.name}` : `Cuenta para ${h.name}`}
-              </button>
-            )
-          })}
-          {breaking.map((h) => (
-            <span key={h.id} className="rounded-full bg-amber-500/15 px-3 py-1.5 text-amber-700 dark:text-amber-300">
-              {h.icon} Corta tu racha de {h.name}
-            </span>
-          ))}
+      {siblings.length > 0 && (
+        <div className="rounded-[14px] bg-ios-card px-4 py-1">
+          <Toggle checked={applyAll} onChange={setApplyAll} label={`Cambiar también los otros ${siblings.length} de este comercio`} />
         </div>
       )}
 
-      <NumPad onKey={(k) => setAmount((v) => applyKey(v, k))} />
+      {pad && <NumPad onKey={(k) => setAmount((v) => applyKey(v, k))} />}
       <div className="flex gap-2">
         {editing && (
           <Button variant="danger" onClick={remove} aria-label="Borrar">
@@ -370,16 +311,4 @@ export function TxForm({ data, initial, onClose }: Props) {
       </Sheet>
     </div>
   )
-}
-
-/** Borra un gasto y los registros de hábito que generó */
-async function deleteTx(id: string) {
-  const logs = await db.habitLogs.filter((l) => l.txId === id).toArray()
-  await db.habitLogs.bulkDelete(logs.map((l) => l.id))
-  await db.transactions.delete(id)
-}
-
-const merchantKeyOf = (t: Transaction) => {
-  const [concept, ...rest] = (t.merchant ?? '').split(' · ')
-  return merchantKey({ concept, detail: rest.join(' · '), date: t.date, amount: t.amount })
 }

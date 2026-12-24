@@ -4,13 +4,12 @@ import { go } from '../../app/router'
 import type { AppData } from '../../db/hooks'
 import { commitImport } from '../../db/importTx'
 import { fmtDate } from '../../lib/dates'
-import { money, money0, num } from '../../lib/format'
+import { money, money0 } from '../../lib/format'
 import { classifyRows, isAlreadyImported, parseBankRows, type Classified } from '../../lib/importer'
 import { readDelimited, readSpreadsheet } from '../../lib/xlsx'
 import type { Category } from '../../types'
 import { Button, Card, cx, List, PageHeader, SectionTitle } from '../../components/ui'
 import { useToast } from '../../components/Toast'
-import { XP } from '../../lib/game'
 import { aiClassifyGroups, aiErrorText, getAI, type GroupHint, type SampleFn } from '../../lib/ai'
 
 interface Group {
@@ -103,7 +102,6 @@ export function Importar({ data }: { data: AppData }) {
 
   const pick = (g: Group, catId: string) => {
     setByKey((b) => ({ ...b, [g.key]: catId }))
-    if (!touched.has(g.key)) toast({ text: `+${XP.teach} pts · Aprendí «${g.label}»` })
     setTouched((t) => new Set(t).add(g.key))
     if (navigator.vibrate) navigator.vibrate(8)
   }
@@ -156,9 +154,9 @@ export function Importar({ data }: { data: AppData }) {
   }, [items])
 
   return (
-    <div>
-      <button onClick={() => go('movimientos')} className="flex items-center gap-1 pt-2 text-[17px] text-accent">
-        <ArrowLeft size={20} /> Gastos
+    <div className="mx-auto max-w-2xl">
+      <button onClick={() => go('movimientos')} className="flex min-h-11 items-center gap-1 text-[17px] text-accent">
+        <ArrowLeft size={20} /> Movimientos
       </button>
       <PageHeader title="Importar extracto" />
 
@@ -198,7 +196,7 @@ export function Importar({ data }: { data: AppData }) {
             className={cx('mt-3 flex items-center gap-3 rounded-[22px] border-2 border-dashed p-4 transition', dragging ? 'border-accent bg-accent/10' : 'border-slate-300 bg-ios-card dark:border-slate-700')}
           >
             <span className="text-[26px]">📄</span>
-            <span className="flex-1 text-[13px] text-slate-500">En el ordenador también podés arrastrar el archivo .xlsx acá o</span>
+            <span className="flex-1 text-[13px] text-slate-500">En la compu también podés arrastrar el archivo .xlsx acá o</span>
             <button onClick={() => fileRef.current?.click()} className="rounded-full bg-ios-fill px-3.5 py-2 text-[13px] font-semibold text-accent">
               Elegir archivo
             </button>
@@ -245,7 +243,7 @@ export function Importar({ data }: { data: AppData }) {
                   <div className="h-full rounded-full bg-emerald-500 transition-all duration-500" style={{ width: `${reviewedPct * 100}%` }} />
                 </div>
                 <p className="mt-1.5 text-[13px] text-slate-500">
-                  {pending.length ? `Te faltan ${pending.length} comercios · +${XP.teach} pts cada uno` : '¡Todo revisado! 🎉'}
+                  {pending.length ? `Te faltan ${pending.length} comercios` : 'Todo revisado'}
                 </p>
               </div>
             )}
@@ -260,7 +258,7 @@ export function Importar({ data }: { data: AppData }) {
                       onClick={() => {
                         const ok = pending.filter((g) => chosen(g))
                         setTouched((t) => new Set([...t, ...ok.map((g) => g.key)]))
-                        toast({ text: `+${ok.length * XP.teach} pts · ${ok.length} comercios aprendidos` })
+                        toast({ text: `${ok.length} comercios aprendidos` })
                       }}
                       className="text-[15px] text-accent"
                     >
@@ -366,7 +364,7 @@ export function Importar({ data }: { data: AppData }) {
             <Button className="w-full py-4 text-[17px] shadow-[0_8px_24px_rgba(0,122,255,0.3)]" disabled={busy || toImport === 0} onClick={run}>
               {busy ? 'Importando…' : `Importar ${toImport} movimientos`}
             </Button>
-            {unclassified > 0 && <p className="mt-2 text-center text-[13px] text-slate-500">{unclassified} quedan sin categoría (podés clasificarlos después)</p>}
+            {unclassified > 0 && <p className="mx-auto mt-2 w-fit rounded-full bg-ios-bg px-3 py-1 text-center text-[13px] text-slate-500">{unclassified} quedan sin categoría (podés clasificarlos después)</p>}
           </div>
         </>
       )}
@@ -382,15 +380,12 @@ export function Importar({ data }: { data: AppData }) {
             {result.merged > 0 && ` · ${result.merged} unidos con los tuyos`}
             {result.ignored > 0 && ` · ${result.ignored} ignorados`}
           </p>
-          {result.sessions > 0 && <p className="text-[15px] text-slate-500">{result.sessions} sesiones de hábito sumadas desde tus gastos</p>}
-          <p className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1.5 text-[15px] font-semibold text-amber-700 dark:text-amber-300">
-            <Sparkles size={16} /> +{num(result.created * XP.importTx + result.learned * XP.teach + XP.importDone)} pts
-          </p>
+          {result.learned > 0 && <p className="text-[15px] text-slate-500">{result.learned} comercios aprendidos para la próxima</p>}
           <div className="mt-4 grid grid-cols-2 gap-2">
             <Button variant="soft" onClick={() => setStage('pick')}>
               Importar otro
             </Button>
-            <Button onClick={() => go('movimientos')}>Ver gastos</Button>
+            <Button onClick={() => go('inicio')}>Ver el mes</Button>
           </div>
         </Card>
       )}

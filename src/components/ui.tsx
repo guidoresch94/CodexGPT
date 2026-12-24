@@ -1,7 +1,8 @@
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useEffect, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react'
 import { level, type Level } from '../lib/calc'
-import { fmtMonth } from '../lib/dates'
+import { money0 } from '../lib/format'
+import { fmtMonth, shiftMonth } from '../lib/dates'
 
 export const cx = (...c: (string | false | undefined | null)[]) => c.filter(Boolean).join(' ')
 
@@ -108,10 +109,9 @@ export const levelText: Record<Level, string> = {
   over: 'text-red-600 dark:text-red-400',
 }
 
-/** fixed: para gastos fijos llegar al 100 % es lo normal (verde), solo pasarse es rojo */
 export function ProgressBar({ value, max, color, thin, fixed }: { value: number; max: number; color?: string; thin?: boolean; fixed?: boolean }) {
   const pct = max > 0 ? Math.min(100, (value / max) * 100) : value > 0 ? 100 : 0
-  const lvl = fixed && value <= max ? 'ok' : level(value, max)
+  const lvl = level(value, max, fixed)
   return (
     <div className={cx('w-full overflow-hidden rounded-full bg-ios-fill', thin ? 'h-1.5' : 'h-2.5')}>
       <div className={cx('h-full rounded-full transition-all', !color && barColor[lvl])} style={{ width: `${pct}%`, background: color }} />
@@ -154,25 +154,6 @@ export function Sheet({ open, onClose, title, children, full }: { open: boolean;
   )
 }
 
-export function MonthSwitcher({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const shift = (d: number) => {
-    const [y, m] = value.split('-').map(Number)
-    const dt = new Date(y, m - 1 + d, 1)
-    onChange(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`)
-  }
-  return (
-    <div className="flex items-center justify-between px-1">
-      <button onClick={() => shift(-1)} className="grid h-9 w-9 place-items-center rounded-full text-accent active:bg-ios-fill" aria-label="Mes anterior">
-        <ChevronLeft size={22} />
-      </button>
-      <span className="text-[17px] font-semibold first-letter:uppercase">{fmtMonth(value)}</span>
-      <button onClick={() => shift(1)} className="grid h-9 w-9 place-items-center rounded-full text-accent active:bg-ios-fill" aria-label="Mes siguiente">
-        <ChevronRight size={22} />
-      </button>
-    </div>
-  )
-}
-
 export function Empty({ icon, text, children }: { icon: string; text: string; children?: ReactNode }) {
   return (
     <div className="flex flex-col items-center gap-2 py-10 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -207,4 +188,33 @@ export function PageHeader({ title, subtitle, right }: { title: string; subtitle
 /** Lista agrupada estilo iOS: filas con separadores con sangría */
 export function List({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cx('overflow-hidden rounded-[22px] bg-ios-card [&>*+*]:border-t [&>*+*]:border-ios-sep', className)}>{children}</div>
+}
+
+/** Cambia de mes dentro del rango con datos */
+export function MonthSwitcher({ value, min, max, onChange, light }: { value: string; min: string; max: string; onChange: (v: string) => void; light?: boolean }) {
+  const btn = cx('press grid h-11 w-11 place-items-center rounded-full disabled:opacity-25', light ? 'text-white' : 'text-accent')
+  return (
+    <div className="flex items-center">
+      <button onClick={() => onChange(shiftMonth(value, -1))} disabled={value <= min} className={cx(btn, '-ml-3')} aria-label="Mes anterior">
+        <ChevronLeft size={24} />
+      </button>
+      <span className="whitespace-nowrap text-[17px] font-semibold first-letter:uppercase">{fmtMonth(value)}</span>
+      <button onClick={() => onChange(shiftMonth(value, 1))} disabled={value >= max} className={btn} aria-label="Mes siguiente">
+        <ChevronRight size={24} />
+      </button>
+    </div>
+  )
+}
+
+/** Diferencia con el período anterior: rojo si gastaste más, verde si menos */
+export function Delta({ now, before, className }: { now: number; before?: number; className?: string }) {
+  if (before === undefined || (before < 1 && now < 1)) return null
+  const d = now - before
+  if (Math.abs(d) < 1) return <span className={cx('text-slate-500', className)}>igual</span>
+  return (
+    <span className={cx('tabular-nums', d > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400', className)}>
+      {d > 0 ? '+' : '−'}
+      {money0(Math.abs(d))}
+    </span>
+  )
 }

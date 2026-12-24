@@ -7,8 +7,6 @@ import { saveDrafts } from '../../db/importTx'
 import { aiErrorText, aiParseMovements, getAI, type Draft, type SampleFn } from '../../lib/ai'
 import { daysBetween, fmtDayShort } from '../../lib/dates'
 import { money, parseAmount } from '../../lib/format'
-import { XP } from '../../lib/game'
-import { habitsForCategory, linkModeOf } from '../../lib/habits'
 import { useToast } from '../../components/Toast'
 import { Button, Card, cx, PageHeader, SectionTitle } from '../../components/ui'
 
@@ -46,7 +44,7 @@ export function Asistente({ data }: { data: AppData }) {
     }
   }, [])
 
-  const manual = useMemo(() => data.transactions.filter((t) => !t.sample), [data.transactions])
+  const manual = useMemo(() => data.transactions, [data.transactions])
 
   const run = async () => {
     if (!ai || (!text.trim() && !images.length)) return
@@ -75,18 +73,8 @@ export function Asistente({ data }: { data: AppData }) {
   const save = async () => {
     if (!rows) return
     const chosen = rows.filter((r) => r.include)
-    const res = await saveDrafts(chosen, data)
-    toast({
-      text: `${res.created} guardados${res.sessions ? ` · ${res.sessions} sesiones de hábito` : ''} · +${res.created * XP.manualTx} pts`,
-      action: {
-        label: 'Deshacer',
-        run: async () => {
-          await db.transactions.bulkDelete(res.ids)
-          const logs = await db.habitLogs.filter((l) => !!l.txId && res.ids.includes(l.txId)).toArray()
-          await db.habitLogs.bulkDelete(logs.map((l) => l.id))
-        },
-      },
-    })
+    const ids = await saveDrafts(chosen)
+    toast({ text: `${ids.length} guardados`, action: { label: 'Deshacer', run: () => db.transactions.bulkDelete(ids) } })
     setRows(null)
     setText('')
     setImages([])
@@ -96,9 +84,9 @@ export function Asistente({ data }: { data: AppData }) {
   const total = included.reduce((s, r) => s + (r.kind === 'ingreso' || r.refund ? -r.amount : r.amount), 0)
 
   return (
-    <div>
+    <div className="mx-auto max-w-2xl">
       <button onClick={() => go('movimientos')} className="flex items-center gap-1 pt-2 text-[17px] text-accent">
-        <ArrowLeft size={20} /> Gastos
+        <ArrowLeft size={20} /> Movimientos
       </button>
       <PageHeader title="Cargar con IA" />
 
@@ -196,8 +184,6 @@ export function Asistente({ data }: { data: AppData }) {
           <div className="mt-3 space-y-2.5">
             {rows.map((r, i) => {
               const c = data.catMap.get(r.categoryId ?? '')
-              const habits = r.kind === 'gasto' && !r.refund ? habitsForCategory(r.categoryId, data.habits, data.catMap).filter((h) => linkModeOf(h) === 'suma' && !h.auto) : []
-              const breaks = r.kind === 'gasto' && !r.refund ? habitsForCategory(r.categoryId, data.habits, data.catMap).filter((h) => linkModeOf(h) === 'rompe') : []
               return (
                 <Card key={i} className={cx('p-3.5', !r.include && 'opacity-50')}>
                   <div className="flex items-start gap-3">
@@ -237,16 +223,6 @@ export function Asistente({ data }: { data: AppData }) {
                       {c ? `${c.icon} ${c.name}` : '🏷️ Elegí categoría'}
                     </button>
                     {r.confidence > 0 && r.confidence < 0.6 && c && <span className="text-[12px] text-amber-600">¿Seguro?</span>}
-                    {habits.map((h) => (
-                      <span key={h.id} className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-[12px] text-emerald-700 dark:text-emerald-300">
-                        {h.icon} +1 {h.name}
-                      </span>
-                    ))}
-                    {breaks.map((h) => (
-                      <span key={h.id} className="rounded-full bg-amber-500/15 px-2.5 py-1 text-[12px] text-amber-700 dark:text-amber-300">
-                        {h.icon} corta tu racha
-                      </span>
-                    ))}
                     {r.dup && <span className="rounded-full bg-sky-500/15 px-2.5 py-1 text-[12px] text-sky-700 dark:text-sky-300">¿Ya cargado? ({r.dup})</span>}
                   </div>
                   {pickFor === i && (

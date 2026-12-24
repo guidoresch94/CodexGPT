@@ -1,9 +1,10 @@
 import { useSyncExternalStore } from 'react'
 
-export type Route = 'inicio' | 'movimientos' | 'presupuesto' | 'habitos' | 'metas' | 'ajustes' | 'categorias' | 'fijos' | 'importar' | 'asistente'
+export type Route = 'inicio' | 'movimientos' | 'analisis' | 'metas' | 'ajustes' | 'categorias' | 'importar' | 'asistente'
 
 interface State {
   route: Route
+  /** movimientos: id de categoría, 'sin-clasificar' o 'm:<comercio>'; metas: pestaña */
   param?: string
 }
 

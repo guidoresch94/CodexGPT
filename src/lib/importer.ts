@@ -54,8 +54,9 @@ export interface Classified {
   hash: string
   /** Gasto que ya cargaste a mano y parece el mismo */
   duplicateOf?: Transaction
-  /** Domiciliación (cuotas): no cuenta como sesión de hábito */
+  /** Domiciliación (cuotas, recibos) */
   isDebit: boolean
+  alreadyImported: boolean
 }
 
 // ── Lectura del Excel ───────────────────────────────────────────────────
@@ -143,11 +144,29 @@ function guessRows(rows: Rows): BankRow[] {
 
 // ── Normalización y diccionario ─────────────────────────────────────────
 
+/**
+ * BBVA muestra los pagos recientes con la ciudad detrás ("Lidl c casanova          barcelona    es")
+ * y días después solo con el comercio, siempre en un campo de 25 caracteres. Quedarse con ese
+ * campo hace que el mismo pago tenga la misma huella en los dos extractos.
+ */
+export const canonConcept = (concept: string) => norm(/\s{2,}\S*\s+[a-z]{2}\s*$/i.test(concept) || concept.length > 25 && /\s[a-z]{2}\s*$/i.test(concept) ? concept.slice(0, 25) : concept)
+
+const canonDetail = (detail: string) => norm(detail).replace(/^(pago con tarjeta|otros)$/, '')
+
+/** Huella de un movimiento: fecha, importe y texto estable. No depende de cuándo se descargó el extracto. */
+const signature = (date: DateStr, amount: number, concept: string, detail: string) => `${date}|${Math.abs(amount).toFixed(2)}|${norm(concept.slice(0, 25))}|${canonDetail(detail)}`
+
+/** Texto guardado en un movimiento → concepto y detalle del banco */
+export const splitMerchant = (merchant = '') => {
+  const [concept, ...rest] = merchant.split(' · ')
+  return { concept, detail: rest.join(' · ') }
+}
+
 const STOP = new Set(['barcelona', 'es', 'esp', 'spain', 'sl', 'sa', 's.l.', 's.a.', 'slu', 'bcn', 'c', 'de', 'del', 'la', 'el'])
 
 /** Texto útil de un movimiento (concepto + detalle cuando el concepto es genérico) */
 export function describe(row: BankRow) {
-  const c = norm(row.concept)
+  const c = canonConcept(row.concept)
   const d = norm(row.detail)
   if (c === 'bizum') return `bizum ${d.replace(/^(enviado|recibido):?\s*/, (m) => m)}`
   if (/^(adeudo|recibo|transferencia)/.test(c)) return `${c} ${d}`
@@ -156,7 +175,7 @@ export function describe(row: BankRow) {
 
 /** Clave para agrupar el mismo comercio aunque cambie la tienda o el código (Macxipa tuset / Macxipa muntaner) */
 export function merchantKey(row: BankRow): string {
-  const c = norm(row.concept)
+  const c = canonConcept(row.concept)
   const d = norm(row.detail)
   if (c === 'bizum') {
     const dir = /^recibido/.test(d) ? 'bizum recibido' : 'bizum enviado'
@@ -184,11 +203,42 @@ export function merchantKey(row: BankRow): string {
   return first
 }
 
-/** Nombre bonito para mostrar: "Lidl c casanova barcelona es" → "Lidl C Casanova" */
-export function prettyMerchant(s?: string) {
-  if (!s) return ''
-  const clean = s.replace(/\s{2,}.*$/, '').replace(/^sq \*/i, '').replace(/\b(barcelona|es)\b\s*$/i, '').trim()
-  return clean.charAt(0).toUpperCase() + clean.slice(1)
+/** Nombre para mostrar: "Lidl c casanova     barcelona es" → "Lidl c casanova"; un Bizum, por su concepto */
+export function bankLabel(concept: string, detail = '') {
+  const c = canonConcept(concept)
+  const d = detail.replace(/\s{2,}.*$/, '').trim()
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+  if (c === 'bizum') {
+    const what = d.replace(/^(enviado|recibido):?\s*/i, '')
+    const got = /^recibido/i.test(d)
+    return !what || /^sin concepto/i.test(what) ? (got ? 'Bizum recibido' : 'Bizum enviado') : `${cap(what)} (Bizum${got ? ' recibido' : ''})`
+  }
+  if (/^transferencia/.test(c)) return d ? `${cap(d)} (transferencia)` : 'Transferencia'
+  if (/^(adeudo|recibo)/.test(c)) {
+    const company = d.replace(/^N\s*\d+\s*/i, '').replace(/\(.*?\)/g, '').split(/[,.]/)[0].replace(/\s+(s\.?a\.?u?|s\.?l\.?u?|spain|servicios|s a|de seguros)\b.*$/i, '').trim()
+    return cap((company || concept).toLowerCase())
+  }
+  if (/^ret\.? efectivo/.test(c)) return 'Efectivo del cajero'
+  if (/^abono de nomina/.test(c)) return 'Nómina'
+  const name = (concept.length > 25 ? concept.slice(0, 25) : concept)
+    .replace(/^sq \*/i, '')
+    .replace(/\s{2,}.*$/, '')
+    .replace(/^google\*\s*(google\s*)?/i, 'Google ')
+    // Códigos de pedido: "tgtg 82jtecnzkj910" → "tgtg"
+    .replace(/\s+(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{8,}\b/gi, '')
+    .trim()
+  return cap(name || concept)
+}
+
+/** Cómo se llama un movimiento guardado */
+export const merchantLabel = (t: Transaction) => {
+  const m = splitMerchant(t.merchant)
+  return m.concept ? bankLabel(m.concept, m.detail) : (t.note ?? '')
+}
+
+export const merchantKeyOf = (t: Transaction) => {
+  const m = splitMerchant(t.merchant)
+  return m.concept ? merchantKey({ ...m, date: t.date, amount: t.amount }) : `manual ${norm(t.note ?? '')}`
 }
 
 const DICT: [Bucket, RegExp][] = [
@@ -215,8 +265,8 @@ const DICT: [Bucket, RegExp][] = [
 
 /** Comercios que probablemente son de un tipo, pero conviene que lo confirmes */
 const MAYBE: [Bucket, RegExp][] = [
-  ['cafe', /macxipa|maxcipa|cafe|cafeteria|granja/],
-  ['restaurantes', /casa|can|el|la/],
+  ['cafe', /macxipa|\bcafe\b|cafeteria|granja/],
+  ['restaurantes', /\bcasa\b|\bcan\b|\bcal\b/],
 ]
 
 /** Palabras del concepto de un Bizum o transferencia → tipo de gasto */
@@ -230,7 +280,7 @@ const HINTS: [Bucket, RegExp][] = [
 
 export function guessBucket(row: BankRow): { bucket?: Bucket; confidence: Confidence } {
   const text = describe(row)
-  const c = norm(row.concept)
+  const c = canonConcept(row.concept)
   const isBizum = c === 'bizum'
   const isTransfer = /^transferencia realizada/.test(c)
   if (!isBizum && !isTransfer) for (const [b, re] of DICT) if (re.test(text)) return { bucket: b, confidence: 'conocido' }
@@ -282,15 +332,25 @@ export function categoryForBucket(bucket: Bucket, cats: Category[]): ID | undefi
 
 export function classifyRows(rows: BankRow[], cats: Category[], rules: Record<string, string>, existing: Transaction[]): Classified[] {
   const catIds = new Set(cats.map((c) => c.id))
-  const seenHashes = new Set(existing.map((t) => t.importHash).filter(Boolean))
+  // Cuántas veces está ya cada movimiento: dos cafés iguales el mismo día son dos, no un duplicado
+  const already = new Map<string, number>()
+  for (const t of existing) {
+    if (!t.importHash) continue
+    const m = splitMerchant(t.merchant)
+    // Fecha e importe salen de la huella: el movimiento pudo editarse o unirse con uno cargado a mano
+    const [date, amount] = t.importHash.split('|')
+    const k = signature(date, Number(amount), m.concept, m.detail)
+    already.set(k, (already.get(k) ?? 0) + 1)
+  }
   const occurrences = new Map<string, number>()
 
   const out = rows.map((row) => {
     const key = merchantKey(row)
-    const base = `${row.date}|${row.amount}|${norm(row.concept)}|${norm(row.detail)}`
+    const base = signature(row.date, row.amount, row.concept, row.detail)
     const n = (occurrences.get(base) ?? 0) + 1
     occurrences.set(base, n)
     const hash = `${base}#${n}`
+    const imported = n <= (already.get(base) ?? 0)
     const d = norm(row.detail)
     const isIncome = row.amount > 0
     const refund = isIncome && norm(row.concept) === 'bizum' && /^recibido/.test(d)
@@ -321,16 +381,16 @@ export function classifyRows(rows: BankRow[], cats: Category[], rules: Record<st
     return {
       row,
       key,
-      label: prettyMerchant(norm(row.concept) === 'bizum' || /^(adeudo|transferencia)/.test(norm(row.concept)) ? `${row.concept}: ${row.detail.replace(/^N\s*\d+\s*/i, '')}` : row.concept),
+      label: bankLabel(row.concept, row.detail),
       kind,
       refund,
       categoryId,
-      ignore: ignore || seenHashes.has(hash),
-      confidence: seenHashes.has(hash) ? 'regla' : confidence,
+      ignore: ignore || imported,
+      confidence: imported ? 'regla' : confidence,
       hash,
       isDebit: /^(adeudo|recibo)/.test(norm(row.concept)),
-      ...(seenHashes.has(hash) ? { alreadyImported: true } : {}),
-    } as Classified
+      alreadyImported: imported,
+    }
   })
   matchDuplicates(out, existing)
   return out
@@ -341,7 +401,7 @@ export function classifyRows(rows: BankRow[], cats: Category[], rules: Record<st
  * más parecido: mismo importe (±1 %), fecha cercana (±3 días) y, si puede ser, misma categoría.
  */
 function matchDuplicates(items: Classified[], existing: Transaction[]) {
-  const manual = existing.filter((t) => !t.importHash && !t.recurringId && !t.sample)
+  const manual = existing.filter((t) => !t.importHash)
   const pairs: { score: number; item: Classified; tx: Transaction }[] = []
   for (const tx of manual)
     for (const item of items) {
@@ -363,4 +423,4 @@ function matchDuplicates(items: Classified[], existing: Transaction[]) {
   }
 }
 
-export const isAlreadyImported = (c: Classified) => (c as Classified & { alreadyImported?: boolean }).alreadyImported === true
+export const isAlreadyImported = (c: Classified) => c.alreadyImported
